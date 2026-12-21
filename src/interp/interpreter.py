@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from .models import SAFE_DEFAULT, InputInterpretation
+from .models import EMPTY_INTERPRETATION, SAFE_DEFAULT, InputInterpretation
 from .prompt import build_interp_messages
 from .schema import parse_interpretation
 
@@ -106,7 +106,8 @@ class InputInterpreter:
     def interpret(self, turns: Sequence[str]) -> InputInterpretation:
         """Разобрать последние реплики в закрытую схему (Shell).
 
-        Любая ошибка LLM или валидации → ``SAFE_DEFAULT`` (ход не роняется).
+        Пустое окно → ``EMPTY_INTERPRETATION`` (не сбой, LLM не вызывается);
+        любая ошибка LLM или валидации → ``SAFE_DEFAULT`` (ход не роняется).
 
         Args:
             turns: Реплики текстом (история диалога; состояние не передаётся).
@@ -116,7 +117,7 @@ class InputInterpreter:
         """
         window = [str(turn) for turn in list(turns)[-self._window_turns :]]
         if not window:
-            return SAFE_DEFAULT
+            return EMPTY_INTERPRETATION
         try:
             messages = build_interp_messages(window, window_turns=self._window_turns)
             raw = self._llm.reply(messages, max_tokens=self._max_tokens)

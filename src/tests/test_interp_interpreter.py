@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from src.interp import (
+    EMPTY_INTERPRETATION,
     SAFE_DEFAULT,
     ActKind,
     FakeInterpLlmClient,
@@ -16,16 +17,9 @@ from src.interp import (
     ResultKind,
     operator_window,
 )
+from src.tests.interp_payload import interp_payload
 
-REQUEST_TIME = json.dumps(
-    {
-        "act": "request",
-        "result": "time_now",
-        "slots": [{"role": "time_phrase", "span": "который час"}],
-        "confidence": 0.9,
-    },
-    ensure_ascii=False,
-)
+REQUEST_TIME = interp_payload()
 
 
 class RecordingLlm:
@@ -134,35 +128,22 @@ class TestInputInterpreter:
         assert result == SAFE_DEFAULT
 
     def test_schema_violation_degrades(self) -> None:
-        payload = json.dumps(
-            {
-                "act": "request",
-                "result": "time_now",
-                "tool": "get_current_time",
-                "slots": [],
-                "confidence": 0.9,
-            }
-        )
+        payload = interp_payload(tool="get_current_time", slots=[])
         result = InputInterpreter(RecordingLlm(payload)).interpret(["Который час?"])
         assert result == SAFE_DEFAULT
 
     def test_span_not_substring_degrades(self) -> None:
-        payload = json.dumps(
-            {
-                "act": "request",
-                "result": "time_now",
-                "slots": [{"role": "time_phrase", "span": "завтра"}],
-                "confidence": 0.9,
-            },
-            ensure_ascii=False,
-        )
+        payload = interp_payload(slots=[{"role": "time_phrase", "span": "завтра"}])
         result = InputInterpreter(RecordingLlm(payload)).interpret(["Который час?"])
         assert result == SAFE_DEFAULT
 
-    def test_empty_turns_degrade(self) -> None:
-        result = InputInterpreter(RecordingLlm()).interpret([])
-        # span "который час" не подстрока пустого входа → SAFE_DEFAULT
-        assert result == SAFE_DEFAULT
+    def test_empty_turns_not_degraded(self) -> None:
+        """Пустое окно — не сбой: деградации нет, LLM не вызывается."""
+        llm = RecordingLlm()
+        result = InputInterpreter(llm).interpret([])
+        assert result == EMPTY_INTERPRETATION
+        assert result.degraded is False
+        assert llm.calls == []
 
     def test_fake_client_default(self) -> None:
         interp = InputInterpreter(FakeInterpLlmClient())

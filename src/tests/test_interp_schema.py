@@ -19,17 +19,7 @@ from src.interp import (
     parse_interpretation,
     to_json_dict,
 )
-
-
-def _valid_payload(**overrides: Any) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "act": "request",
-        "result": "time_now",
-        "slots": [{"role": "time_phrase", "span": "который час"}],
-        "confidence": 0.9,
-    }
-    payload.update(overrides)
-    return payload
+from src.tests.interp_payload import interp_payload, interp_payload_dict
 
 
 class TestParseInterpretation:
@@ -37,7 +27,7 @@ class TestParseInterpretation:
 
     def test_valid_request_parsed(self) -> None:
         interp = parse_interpretation(
-            json.dumps(_valid_payload(), ensure_ascii=False),
+            interp_payload(),
             input_text="Который час?",
         )
         assert interp.act is ActKind.REQUEST
@@ -47,60 +37,64 @@ class TestParseInterpretation:
         assert interp.confidence == pytest.approx(0.9)
 
     def test_result_null(self) -> None:
-        payload = _valid_payload(act="statement", result=None, slots=[])
+        payload = interp_payload_dict(act="statement", result=None, slots=[])
         interp = parse_interpretation(payload, input_text="Привет")
         assert interp.act is ActKind.STATEMENT
         assert interp.result is None
         assert interp.slots == ()
 
     def test_mapping_accepted(self) -> None:
-        interp = parse_interpretation(_valid_payload(), input_text="Который час?")
+        interp = parse_interpretation(interp_payload_dict(), input_text="Который час?")
         assert interp.act is ActKind.REQUEST
 
     def test_span_case_insensitive(self) -> None:
-        payload = _valid_payload(slots=[{"role": "time_phrase", "span": "КОТОРЫЙ ЧАС"}])
+        payload = interp_payload_dict(
+            slots=[{"role": "time_phrase", "span": "КОТОРЫЙ ЧАС"}]
+        )
         interp = parse_interpretation(payload, input_text="который час?")
         assert interp.slots[0].span == "КОТОРЫЙ ЧАС"
 
     def test_unknown_act_rejected(self) -> None:
         with pytest.raises(InterpError, match="unknown act"):
-            parse_interpretation(_valid_payload(act="command"))
+            parse_interpretation(interp_payload_dict(act="command"))
 
     def test_unknown_result_rejected(self) -> None:
         with pytest.raises(InterpError, match="unknown result"):
-            parse_interpretation(_valid_payload(result="weather_now"))
+            parse_interpretation(interp_payload_dict(result="weather_now"))
 
     def test_act_wrong_type_rejected(self) -> None:
         with pytest.raises(InterpError):
-            parse_interpretation(_valid_payload(act=1))
+            parse_interpretation(interp_payload_dict(act=1))
 
     @pytest.mark.parametrize("value", [1.5, -0.1, True, "0.9", None])
     def test_confidence_invalid_rejected(self, value: Any) -> None:
         with pytest.raises(InterpError, match="confidence"):
-            parse_interpretation(_valid_payload(confidence=value))
+            parse_interpretation(interp_payload_dict(confidence=value))
 
     def test_span_not_substring_rejected(self) -> None:
-        payload = _valid_payload(slots=[{"role": "time_phrase", "span": "завтра"}])
+        payload = interp_payload_dict(slots=[{"role": "time_phrase", "span": "завтра"}])
         with pytest.raises(InterpError, match="substring"):
             parse_interpretation(payload, input_text="Который час?")
 
     def test_span_without_input_text_not_checked(self) -> None:
-        payload = _valid_payload(slots=[{"role": "time_phrase", "span": "завтра"}])
+        payload = interp_payload_dict(slots=[{"role": "time_phrase", "span": "завтра"}])
         interp = parse_interpretation(payload)
         assert interp.slots[0].span == "завтра"
 
     def test_empty_span_rejected(self) -> None:
-        payload = _valid_payload(slots=[{"role": "time_phrase", "span": ""}])
+        payload = interp_payload_dict(slots=[{"role": "time_phrase", "span": ""}])
         with pytest.raises(InterpError):
             parse_interpretation(payload)
 
     def test_empty_role_rejected(self) -> None:
-        payload = _valid_payload(slots=[{"role": "", "span": "который час"}])
+        payload = interp_payload_dict(slots=[{"role": "", "span": "который час"}])
         with pytest.raises(InterpError, match="unknown slot role"):
             parse_interpretation(payload, input_text="Который час?")
 
     def test_unknown_role_rejected(self) -> None:
-        payload = _valid_payload(slots=[{"role": "tool_name", "span": "который час"}])
+        payload = interp_payload_dict(
+            slots=[{"role": "tool_name", "span": "который час"}]
+        )
         with pytest.raises(InterpError, match="unknown slot role"):
             parse_interpretation(payload, input_text="Который час?")
 
@@ -110,25 +104,25 @@ class TestParseInterpretation:
 
     def test_slots_not_list_rejected(self) -> None:
         with pytest.raises(InterpError, match="slots"):
-            parse_interpretation(_valid_payload(slots="который час"))
+            parse_interpretation(interp_payload_dict(slots="который час"))
 
     @pytest.mark.parametrize("key", ["tool", "action", "function", "name"])
     def test_forbidden_top_level_key_rejected(self, key: str) -> None:
-        payload = _valid_payload()
+        payload = interp_payload_dict()
         payload[key] = "get_current_time"
         with pytest.raises(InterpError, match="unexpected keys"):
             parse_interpretation(payload)
 
     @pytest.mark.parametrize("key", ["tool", "action", "function", "name"])
     def test_forbidden_slot_key_rejected(self, key: str) -> None:
-        payload = _valid_payload(
+        payload = interp_payload_dict(
             slots=[{"role": "time_phrase", "span": "который час", key: "x"}]
         )
         with pytest.raises(InterpError, match="unexpected keys"):
             parse_interpretation(payload, input_text="Который час?")
 
     def test_missing_key_rejected(self) -> None:
-        payload = _valid_payload()
+        payload = interp_payload_dict()
         del payload["slots"]
         with pytest.raises(InterpError, match="missing keys"):
             parse_interpretation(payload)
@@ -180,14 +174,23 @@ class TestClosedSchema:
 
 
 _CORPUS: list[tuple[str, dict[str, Any]]] = [
-    ("Который час?", _valid_payload()),
-    ("Скажи время", _valid_payload(slots=[{"role": "time_phrase", "span": "время"}])),
-    ("Привет", _valid_payload(act="statement", result=None, slots=[])),
-    ("Нет, я про время", _valid_payload(act="correction", result="time_now", slots=[])),
-    ("Не надо", _valid_payload(act="cancel", result=None, slots=[], confidence=0.8)),
+    ("Который час?", interp_payload_dict()),
+    (
+        "Скажи время",
+        interp_payload_dict(slots=[{"role": "time_phrase", "span": "время"}]),
+    ),
+    ("Привет", interp_payload_dict(act="statement", result=None, slots=[])),
+    (
+        "Нет, я про время",
+        interp_payload_dict(act="correction", result="time_now", slots=[]),
+    ),
+    (
+        "Не надо",
+        interp_payload_dict(act="cancel", result=None, slots=[], confidence=0.8),
+    ),
     (
         "Что-то непонятное",
-        _valid_payload(act="other", result=None, slots=[], confidence=0.1),
+        interp_payload_dict(act="other", result=None, slots=[], confidence=0.1),
     ),
 ]
 

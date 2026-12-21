@@ -38,7 +38,9 @@
 - Валидация: неизвестный `act`/`result`/`role`, `confidence` вне [0, 1], `span`
   не подстрока входа, лишние/недостающие ключи → `InterpError` → безопасный
   дефолт (`SAFE_DEFAULT`: `act=other`, `result=None`, `confidence=0.0`,
-  `degraded=True`). Валидный разбор имеет `degraded=False`.
+  `degraded=True`). Валидный разбор имеет `degraded=False`. Пустое окно
+  реплик — не сбой: `EMPTY_INTERPRETATION` (`act=other`, `result=None`,
+  `degraded=False`, LLM не вызывается).
 
 ## Публичный интерфейс
 
@@ -60,7 +62,8 @@ class InputInterpretation:
     confidence: float
     degraded: bool = False  # True только у SAFE_DEFAULT
 
-SAFE_DEFAULT: InputInterpretation
+SAFE_DEFAULT: InputInterpretation        # сбой: degraded=True
+EMPTY_INTERPRETATION: InputInterpretation  # пустое окно: degraded=False
 
 INTERPRETATION_JSON_SCHEMA: dict[str, Any]
 FORBIDDEN_KEYS: frozenset[str]
@@ -101,7 +104,8 @@ class InputInterpreter:
     def interpret(self, turns: Sequence[str]) -> InputInterpretation: ...
 ```
 
-- `interpret` не бросает наружу: ошибка LLM/валидации → `SAFE_DEFAULT`
+- `interpret` не бросает наружу: пустое окно → `EMPTY_INTERPRETATION`
+  (без вызова LLM и warning); ошибка LLM/валидации → `SAFE_DEFAULT`
   (логируется warning).
 - `interp` **не импортирует `src.speech`** (свой Protocol); адаптер к
   реальному LLM — в Shell среза 2.

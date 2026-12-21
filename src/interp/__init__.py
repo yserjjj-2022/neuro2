@@ -4,7 +4,8 @@ Core: closed-schema models, validation, deterministic prompt.
 Shell: ``InputInterpreter`` over an injected ``InterpLlmClient``.
 
 Re-exports:
-    ActKind, ResultKind, SlotRole, Slot, InputInterpretation, SAFE_DEFAULT
+    ActKind, ResultKind, SlotRole, Slot, InputInterpretation,
+    SAFE_DEFAULT, EMPTY_INTERPRETATION
     InterpError
     INTERPRETATION_JSON_SCHEMA, FORBIDDEN_KEYS, parse_interpretation, to_json_dict
     build_interp_messages, operator_window, SYSTEM_PROMPT
@@ -14,6 +15,7 @@ Re-exports:
 from .errors import InterpError
 from .interpreter import FakeInterpLlmClient, InputInterpreter, InterpLlmClient
 from .models import (
+    EMPTY_INTERPRETATION,
     SAFE_DEFAULT,
     ActKind,
     InputInterpretation,
@@ -30,6 +32,7 @@ from .schema import (
 )
 
 __all__ = [
+    "EMPTY_INTERPRETATION",
     "FORBIDDEN_KEYS",
     "INTERPRETATION_JSON_SCHEMA",
     "SAFE_DEFAULT",

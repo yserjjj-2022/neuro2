@@ -100,3 +100,12 @@ SAFE_DEFAULT = InputInterpretation(
     confidence=0.0,
     degraded=True,
 )
+
+#: Пустое окно реплик — не сбой: действовать не из чего, деградации нет.
+EMPTY_INTERPRETATION = InputInterpretation(
+    act=ActKind.OTHER,
+    result=None,
+    slots=(),
+    confidence=0.0,
+    degraded=False,
+)
