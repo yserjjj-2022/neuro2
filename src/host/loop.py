@@ -179,6 +179,7 @@ class HostLoop:
     _base_k: int = field(default=0, init=False, repr=False)
     _throttle_streak: int = field(default=0, init=False, repr=False)
     _throttle_revoked: bool = field(default=False, init=False, repr=False)
+    _throttle_revoked_was_granted: bool = field(default=False, init=False, repr=False)
     _escape_hatch_pending: bool = field(default=False, init=False, repr=False)
     _partner_trust_pending: float = field(default=0.0, init=False, repr=False)
     _partner_uncertainty_pending: float = field(default=0.0, init=False, repr=False)
@@ -383,18 +384,25 @@ class HostLoop:
         # A-мин (S9, ADR-0017): канал состояния. При `state_channel=True`
         # `ThrottlePlan.active` отзывает право обратимого действия у gate
         # зондирования (временный отказ → «отложить»), при нормализации —
-        # возвращает. При `state_channel=False` gate не трогается (S1–S8).
+        # возвращает только то, что было выдано до отзыва. При
+        # `state_channel=False` gate не трогается (S1–S8).
         if self.state_channel and self.probe_effector is not None:
+            gate = self.probe_effector.gate
             if throttle.active:
                 if not self._throttle_revoked:
-                    self.probe_effector.gate.revoke(
+                    self._throttle_revoked_was_granted = (
+                        Capability.ACT_REVERSIBLE in gate.granted
+                    )
+                    gate.revoke(
                         Capability.ACT_REVERSIBLE,
                         reason=GateDenialReason.THROTTLE_REVOKED,
                     )
                     self._throttle_revoked = True
             elif self._throttle_revoked:
-                self.probe_effector.gate.grant(Capability.ACT_REVERSIBLE)
+                if self._throttle_revoked_was_granted:
+                    gate.grant(Capability.ACT_REVERSIBLE)
                 self._throttle_revoked = False
+                self._throttle_revoked_was_granted = False
         # Escape hatch (S4-долг): при удержании throttle дольше порога хост
         # получает право сообщить оператору о перегрузке, не жгя дорогой
         # инициативный LLM-вызов. Триггер — удержание, а не мгновение

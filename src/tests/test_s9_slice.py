@@ -242,15 +242,15 @@ class TestHappyPath:
             for tick in range(10):
                 loop.step_once(tick)
             assert director.active is False
-            assert director._attempts == 0
-            assert director._exhausted is False
+            assert director.attempts == 0
+            assert director.exhausted is False
             # explore() не подавлен: active=False (goal_director не мешает).
             assert loop.explore() is not None
             # После open_request цель запускается с первой попытки.
             env.open_request(tick=10)
             loop.step_once(10)
             assert director.active is True
-            assert director._attempts == 0
+            assert director.attempts == 0
         finally:
             loop.close()
 
@@ -266,10 +266,10 @@ class TestHappyPath:
             assert loop.goal_director is not None
             loop.step_once(0)
             loop.step_once(1)
-            assert loop.goal_director._attempts == 0
+            assert loop.goal_director.attempts == 0
             env.open_request(tick=2)
             loop.step_once(2)
-            assert loop.goal_director._attempts == 0
+            assert loop.goal_director.attempts == 0
             assert loop.goal_director.active is True
         finally:
             loop.close()

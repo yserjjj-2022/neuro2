@@ -571,8 +571,8 @@ class TestDeferOnThrottle:
             # Инструмент не вызван: gate отозвал ACT_REVERSIBLE.
             assert env.calls == []
             assert loop.goal_director is not None
-            assert loop.goal_director._attempts == 0
-            assert loop.goal_director._exhausted is False
+            assert loop.goal_director.attempts == 0
+            assert loop.goal_director.exhausted is False
             assert loop.last_goal_deferred is True
         finally:
             loop.close()
@@ -619,8 +619,37 @@ class TestDeferOnThrottle:
             assert loop.last_throttle.active is True
             assert env.calls == []
             assert loop.goal_director is not None
-            assert loop.goal_director._attempts >= 1
+            assert loop.goal_director.attempts >= 1
             assert loop.last_goal_deferred is False
+        finally:
+            loop.close()
+
+    def test_grant_only_if_capability_was_granted(self, tmp_path: Path) -> None:
+        """Отзыв по throttle не добавляет ACT_REVERSIBLE, если его не было."""
+        from src.host.gate import Capability, CapabilityGate, CapabilityTier
+
+        env = AbEnvironment()
+        gate = CapabilityGate(
+            max_tier=CapabilityTier.T4,
+            granted=frozenset({Capability.READ, Capability.ACT_IRREVERSIBLE}),
+        )
+        loop = build_host_loop(
+            self._cfg(tmp_path, state_channel=True),
+            meter=DeterministicMeter(),
+            probe_fn=env.probe_fn,
+            affordances=ab_affordances(),
+            environment=env,
+            gate=gate,
+        )
+        try:
+            loop.step_once(0)
+            assert loop.last_throttle.active is True
+            assert Capability.ACT_REVERSIBLE not in gate.granted
+            # Нормализация: возвращать нечего — права до отзыва не было.
+            loop.throttle_severity_threshold = 1.0
+            loop.step_once(1)
+            assert loop.last_throttle.active is False
+            assert Capability.ACT_REVERSIBLE not in gate.granted
         finally:
             loop.close()
 
@@ -639,7 +668,7 @@ class TestDeferOnThrottle:
                 loop.step_once(tick)
             assert env.calls == []
             assert loop.goal_director is not None
-            assert loop.goal_director._attempts == 0
-            assert loop.goal_director._exhausted is False
+            assert loop.goal_director.attempts == 0
+            assert loop.goal_director.exhausted is False
         finally:
             loop.close()

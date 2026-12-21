@@ -295,6 +295,16 @@ class GoalDirector:
         """Мемоизированный снимок окна опций (с наложенными декларациями)."""
         return self._window
 
+    @property
+    def attempts(self) -> int:
+        """Число попыток текущей цели (S8 pass 2)."""
+        return self._attempts
+
+    @property
+    def exhausted(self) -> bool:
+        """Исчерпаны ли попытки текущей цели (``attempts >= max_attempts``)."""
+        return self._exhausted
+
     def tick(self, tick: int) -> GoalAttempt:
         """Провести тик целевого контура (наблюдение → цель → исполнение).
 

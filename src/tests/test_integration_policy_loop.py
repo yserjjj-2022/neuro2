@@ -38,6 +38,10 @@ class FakeMeter(ResourceMeter):
     def last_rss_mb(self) -> float:
         return self._fake_rss
 
+    def set_latency(self, latency_s: float) -> None:
+        """Изменить фейковую латентность (для проверки нормализации C6)."""
+        self._fake_latency = latency_s
+
 
 def _loop_with_homeostat(
     tmp_path: Path,
@@ -284,6 +288,33 @@ class TestResourceThrottleC6:
         loop.step_once(0)
         assert loop.last_throttle.active is True
         loop.close()
+
+    def test_c6_overload_revokes_reversible_action(self, tmp_path: Path) -> None:
+        """C6 + A-мин: перегруз → throttle → gate отзывает ACT_REVERSIBLE."""
+        from src.config import AutonomyConfig, InterpConfig
+        from src.host.gate import Capability, CapabilityGate, CapabilityTier
+
+        meter = FakeMeter(latency_s=0.05, rss_mb=100.0)  # 50/50 = 1.0
+        gate = CapabilityGate(max_tier=CapabilityTier.T4)
+        config = HostConfig(
+            log_path=str(tmp_path / "run.jsonl"),
+            memory=MemoryConfig(enabled=False),
+            autonomy=AutonomyConfig(enabled=True),
+            interp=InterpConfig(enabled=True, state_channel=True),
+            tick_budget_ms=50.0,
+        )
+        loop = build_host_loop(config, meter=meter, gate=gate)
+        try:
+            loop.step_once(0)
+            assert loop.last_throttle.active is True
+            assert Capability.ACT_REVERSIBLE not in gate.granted
+            # Нормализация ресурсов → throttle выключен → право возвращено.
+            meter.set_latency(0.001)
+            loop.step_once(1)
+            assert loop.last_throttle.active is False
+            assert Capability.ACT_REVERSIBLE in gate.granted
+        finally:
+            loop.close()
 
     def test_c6_norm_no_throttle(self, tmp_path: Path) -> None:
         """Нормальная нагрузка → throttle не срабатывает."""

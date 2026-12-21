@@ -310,7 +310,9 @@ S9 (срез 2): `ProbeFn` возвращает `ProbeObservation(data, text)` �
 `submit_result`; `open_request(tick)` → `request_open=1`, `time_result=0`.
 `submit_result(text, data, tick)` кладёт текст в `ResultCarrier` (для второй
 LLM) и вектор в сегмент `tool_result` шины (`result_hold_ticks` тиков начиная
-со следующего тика; в тик включения — `result_in_bus=1`). `request_ttl_ticks`
+со следующего тика; в тик включения — `result_in_bus=1`).
+Ограничение `pump()`: тики идут без реального времени (TTL истекает в пределах
+одного вызова при удержанном throttle) — см. `stages/S9_SPEC.md` §8.1. `request_ttl_ticks`
 (старт 20 тиков; под throttle `dt_scale=2` по реальному времени вдвое) →
 `close_request(reason="ttl")`, `last_expired=True`. `reset()` на новом ходе
 закрывает открытый запрос (`last_close_reason="reset"`, `request_dropped=True`).
@@ -462,6 +464,10 @@ class GoalDirector:
         deadline_ticks=8,
         cooldown_ticks=1,
     ) -> None: ...
+    @property
+    def attempts(self) -> int: ...  # S9 срез 3: публичный доступ к счётчику
+    @property
+    def exhausted(self) -> bool: ...
     def tick(self, tick: int) -> GoalAttempt: ...
 ```
 
