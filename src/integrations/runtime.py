@@ -68,19 +68,25 @@ class ToolRoute:
         reversible: Обратимость действия по ``classify_reversible``
             (доверенный источник + ``readOnlyHint`` без ``destructiveHint``);
             ``False`` → зондирование требует ``ACT_IRREVERSIBLE`` и HITL.
+            Дефолт — ``False`` (fail-safe, ADR-0012 §4): маршрут без
+            классификации считается необратимым.
     """
 
     client: MCPClient
     tool: str
     arguments: dict[str, str] = field(default_factory=dict)
-    reversible: bool = True
+    reversible: bool = False
 
 
 RouteSpec = ToolRoute | tuple[MCPClient, str, dict[str, str]]
 
 
 def _as_route(route: RouteSpec) -> ToolRoute:
-    """Привести запись маршрута к ``ToolRoute`` (совместимость с 3-кортежем)."""
+    """Привести запись маршрута к ``ToolRoute`` (3-кортеж — только тесты/legacy).
+
+    Кортеж не несёт классификации обратимости, поэтому маршрут получает
+    fail-safe дефолт ``reversible=False`` (ADR-0012 §4).
+    """
     if isinstance(route, ToolRoute):
         return route
     client, tool, arguments = route
@@ -114,19 +120,23 @@ class ProbeTransport:
 
         Returns:
             ``ProbeObservation``: вектор ``dim`` (хеш вывода) и текст вывода;
-            при отсутствии маршрута/сбое — пустое наблюдение.
+            при отсутствии маршрута/сбое — пустое наблюдение с ``error``
+            (причина не теряется; ``ProbeEffector`` → ``success=False``).
         """
         route = self.routes.get(affordance.name)
         if route is None:
             logger.warning("no MCP route for affordance %r", affordance.name)
-            return ProbeObservation()
+            return ProbeObservation(
+                error=f"no MCP route for affordance {affordance.name!r}"
+            )
         try:
             result = route.client.call_tool(route.tool, route.arguments or None)
         except MCPClientError as exc:
             logger.error("probe transport error: %s", exc)
-            return ProbeObservation()
+            return ProbeObservation(error=f"transport error: {exc}")
         if not result.success:
-            return ProbeObservation()
+            detail = result.text or "tool call failed"
+            return ProbeObservation(error=f"tool {route.tool!r} failed: {detail}")
         return ProbeObservation(
             data=hash_text_to_vector(result.text, self.dim),
             text=result.text,

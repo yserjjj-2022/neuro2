@@ -106,6 +106,21 @@ class TelemetryLogger:
         goal_call_status: str = "",
         active_specialization: str = "",
         channel_contrib: str = "",
+        interp_act: str = "",
+        interp_result: str = "",
+        interp_confidence: float = 0.0,
+        request_open: bool = False,
+        time_result: bool = False,
+        result_in_bus: bool = False,
+        reply_spoken: bool = False,
+        request_closed: bool = False,
+        deferred: bool = False,
+        deferred_notice: bool = False,
+        deferred_recovered: bool = False,
+        request_expired: bool = False,
+        request_dropped: bool = False,
+        tool_result_len: int = 0,
+        state_channel: bool = False,
     ) -> None:
         """Записать событие в лог.
 
@@ -159,6 +174,21 @@ class TelemetryLogger:
             goal_call_status: Статус последнего шага (running/success/failure).
             active_specialization: Тег активной специализации колонки (трасса).
             channel_contrib: CSV-вклады каналов шины в F (tag:вклад) — BACKLOG.
+            interp_act: Тип речевого акта интерпретатора (S9, SPEC §10).
+            interp_result: Нужный результат интерпретатора (S9).
+            interp_confidence: Уверенность интерпретатора [0, 1] (S9).
+            request_open: Открыт ли запрос time (S9).
+            time_result: Цель time_result удовлетворена (S9).
+            result_in_bus: Вектор результата включён в u(t) (S9).
+            reply_spoken: Ответ по результату произнесён (S9).
+            request_closed: Результат в шине и ответ произнесён (S9).
+            deferred: Отказ gate по A-мин (S9).
+            deferred_notice: Выдан шаблон «перегружен, отложу» (S9).
+            deferred_recovered: Отложенный запрос дошёл до успеха (S9).
+            request_expired: Истёк TTL открытого запроса (S9).
+            request_dropped: Запрос закрыт новым ходом (S9).
+            tool_result_len: Длина текста результата инструмента (S9).
+            state_channel: Признак режима A-мин (S9).
         """
         event = TelemetryEvent(
             timestamp=time.time(),
@@ -210,6 +240,21 @@ class TelemetryLogger:
             channel_contrib=channel_contrib,
             phase=self.phase,
             mode=self.mode,
+            interp_act=interp_act,
+            interp_result=interp_result,
+            interp_confidence=interp_confidence,
+            request_open=request_open,
+            time_result=time_result,
+            result_in_bus=result_in_bus,
+            reply_spoken=reply_spoken,
+            request_closed=request_closed,
+            deferred=deferred,
+            deferred_notice=deferred_notice,
+            deferred_recovered=deferred_recovered,
+            request_expired=request_expired,
+            request_dropped=request_dropped,
+            tool_result_len=tool_result_len,
+            state_channel=state_channel,
         )
         try:
             self.writer.write(event)

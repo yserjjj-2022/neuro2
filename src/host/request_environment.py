@@ -98,6 +98,9 @@ class RequestEnvironment:
         self._deferred_notice = False
         self._deferred_recovered = False
         self._request_dropped = False
+        self._interp_act = ""
+        self._interp_result = ""
+        self._interp_confidence = 0.0
 
     @property
     def dim(self) -> int:
@@ -173,6 +176,42 @@ class RequestEnvironment:
         self._deferred_seen = True
         if notice:
             self._deferred_notice = True
+
+    def note_interp(
+        self, *, act: str, result: str = "", confidence: float = 0.0
+    ) -> None:
+        """Запомнить выход интерпретатора для телеметрии (SPEC §10).
+
+        Args:
+            act: Тип речевого акта (значение ``ActKind``).
+            result: Нужный результат из закрытого словаря ("" если None).
+            confidence: Уверенность интерпретатора [0, 1].
+        """
+        self._interp_act = act
+        self._interp_result = result
+        self._interp_confidence = float(confidence)
+
+    def telemetry_fields(self) -> dict[str, object]:
+        """Снимок S9-фактов для телеметрии тика (SPEC §10).
+
+        Читается ``HostLoop`` duck-typing'ом (``telemetry_fields``), чтобы ядро
+        не импортировало S9-специфику.
+        """
+        return {
+            "interp_act": self._interp_act,
+            "interp_result": self._interp_result,
+            "interp_confidence": self._interp_confidence,
+            "request_open": self._request_open,
+            "time_result": self.time_result,
+            "result_in_bus": self._result_in_bus,
+            "reply_spoken": self._reply_spoken,
+            "request_closed": self.request_closed,
+            "deferred_notice": self._deferred_notice,
+            "deferred_recovered": self._deferred_recovered,
+            "request_expired": self._last_expired,
+            "request_dropped": self._request_dropped,
+            "tool_result_len": len(self.carrier.text),
+        }
 
     def _check_ttl(self) -> None:
         """Закрыть запрос по TTL, если срок жизни истёк (SPEC §8.1).

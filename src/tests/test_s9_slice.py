@@ -14,6 +14,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from src.config import (
     ActuationConfig,
     AutonomyConfig,
@@ -45,6 +47,27 @@ _TIME_PAYLOAD = json.dumps(
     ensure_ascii=False,
 )
 _OTHER_PAYLOAD = '{"act": "other", "result": null, "slots": [], "confidence": 0.0}'
+_LOW_CONFIDENCE_PAYLOAD = json.dumps(
+    {
+        "act": "request",
+        "result": "time_now",
+        "slots": [{"role": "time_phrase", "span": "час"}],
+        "confidence": 0.4,
+    },
+    ensure_ascii=False,
+)
+
+
+def _events(tmp_path: Path) -> list[dict[str, Any]]:
+    """Прочитать события JSONL телеметрии (пустой список, если журнала нет)."""
+    path = tmp_path / "run.jsonl"
+    if not path.exists():
+        return []
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 
 class _RecordingSpeechLlm:
@@ -57,6 +80,8 @@ class _RecordingSpeechLlm:
         del max_tokens
         self.calls.append(messages)
         system = str(messages[0]["content"]) if messages else ""
+        if "уточняющий вопрос" in system:
+            return "Уточните, пожалуйста: вы хотите узнать текущее время?"
         if "Результат инструмента" in system and "12:00" in system:
             return "Сейчас 12:00."
         return "Не знаю, который час."
@@ -522,3 +547,123 @@ class TestStateChannelAcceptance:
         # не вызывается для решения «отложить/действовать»).
         assert interp_calls_on == 1
         assert interp_calls_off == 1
+
+
+class TestClarifyBranch:
+    """Срез 4 (SPEC §3.4): ветка «уточнить» при confidence < min_confidence."""
+
+    def test_low_confidence_asks_clarifying_question(self, tmp_path: Path) -> None:
+        calls: list[str] = []
+
+        def counting_probe(affordance: Affordance) -> ProbeObservation:
+            calls.append(affordance.name)
+            return ProbeObservation(data=(0.0, 0.0, 0.0, 1.0), text="12:00")
+
+        session, env, speech_llm, loop, output = _build(
+            tmp_path, probe=counting_probe, payload=_LOW_CONFIDENCE_PAYLOAD
+        )
+        try:
+            session._handle_turn("Который час?")
+        finally:
+            loop.close()
+        # Инструмент не вызван, запрос не открыт.
+        assert calls == []
+        assert env.request_open is False
+        assert env.observe()["request_open"] == 0.0
+        assert env.carrier.text == ""
+        assert env.request_closed is False
+        # Вторая LLM получила инструкцию задать уточняющий вопрос.
+        assert len(speech_llm.calls) == 1
+        system = speech_llm.calls[-1][0]["content"]
+        assert "уточняющий вопрос" in system
+        assert "Результат инструмента" not in system
+        assert output == ["Уточните, пожалуйста: вы хотите узнать текущее время?"]
+        # Телеметрия: выход интерпретатора и request_open=0.
+        events = _events(tmp_path)
+        assert events
+        last = events[-1]
+        assert last["interp_act"] == "request"
+        assert last["interp_result"] == "time_now"
+        assert last["interp_confidence"] == pytest.approx(0.4)
+        assert last["request_open"] is False
+        assert last["deferred"] is False
+
+
+class TestTelemetryFields:
+    """Срез 4 (SPEC §10): поля телеметрии S9 в JSONL."""
+
+    def test_happy_path_fields(self, tmp_path: Path) -> None:
+        session, _env, _llm, loop, _out = _build(tmp_path)
+        try:
+            session._handle_turn("Который час?")
+        finally:
+            loop.close()
+        events = _events(tmp_path)
+        assert events
+        # Тик с открытым запросом до результата: time_result=0.
+        assert any(e["request_open"] and not e["time_result"] for e in events)
+        # Тик с результатом в шине и длиной текста.
+        assert any(
+            e["result_in_bus"] and e["tool_result_len"] == len("12:00") for e in events
+        )
+        # Событие после озвучивания: request_closed=1, reply_spoken=1.
+        last = events[-1]
+        assert last["interp_act"] == "request"
+        assert last["interp_result"] == "time_now"
+        assert last["interp_confidence"] == pytest.approx(0.9)
+        assert last["reply_spoken"] is True
+        assert last["request_closed"] is True
+        assert last["state_channel"] is False
+        assert last["deferred"] is False
+
+    def test_deferred_and_notice_fields(self, tmp_path: Path) -> None:
+        session, env, _llm, loop, _out = _build(
+            tmp_path,
+            state_channel=True,
+            reflex_threshold=0.0,
+            meter=DeterministicMeter(),
+        )
+        try:
+            session._handle_turn("Который час?")
+            # Ещё один тик под удержанным throttle: deferred + notice.
+            session.pump(max_ticks=1)
+        finally:
+            loop.close()
+        assert env.request_open is True
+        events = _events(tmp_path)
+        assert any(e["deferred"] is True and e["state_channel"] is True for e in events)
+        assert any(
+            e["deferred_notice"] is True and e["request_open"] is True for e in events
+        )
+
+    def test_expired_field(self, tmp_path: Path) -> None:
+        session, env, _llm, loop, _out = _build(
+            tmp_path,
+            state_channel=True,
+            reflex_threshold=0.0,
+            request_ttl_ticks=3,
+            meter=DeterministicMeter(),
+        )
+        try:
+            session._handle_turn("Который час?")
+            session.pump(max_ticks=5)
+        finally:
+            loop.close()
+        assert env.last_expired is True
+        assert any(e["request_expired"] is True for e in _events(tmp_path))
+
+    def test_dropped_field(self, tmp_path: Path) -> None:
+        session, env, _llm, loop, _out = _build(
+            tmp_path,
+            payloads=(_TIME_PAYLOAD, _OTHER_PAYLOAD),
+            state_channel=True,
+            reflex_threshold=0.0,
+            meter=DeterministicMeter(),
+        )
+        try:
+            session._handle_turn("Который час?")
+            session._handle_turn("Привет")
+        finally:
+            loop.close()
+        assert env.request_dropped is True
+        assert any(e["request_dropped"] is True for e in _events(tmp_path))

@@ -151,6 +151,9 @@ class HostLoop:
     actuation_config: ActuationConfig | None = None
     executor: ActuatorExecutor | None = None
     goal_director: GoalDirector | None = None
+    # S9 (SPEC §10): среда запроса — источник S9-фактов для телеметрии тика
+    # (читается duck-typing'ом через ``telemetry_fields``; None → дефолты).
+    environment: Environment | None = None
     # A-мин (S9, ADR-0017): `ThrottlePlan.active` → отзыв ACT_REVERSIBLE у
     # gate зондирования. Дефолт False → поведение S1–S8 идентично.
     state_channel: bool = False
@@ -209,6 +212,9 @@ class HostLoop:
     _goal_deferred_last: bool = field(default=False, init=False, repr=False)
     _goal_deferred_seen: bool = field(default=False, init=False, repr=False)
     _active_specialization_last: str = field(default="", init=False, repr=False)
+    # Последние значения для ``log_state()`` (вне тика, S9).
+    _last_memory_prior: float = field(default=0.0, init=False, repr=False)
+    _last_episode_stored: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.tick_dt <= 0.0:
@@ -517,6 +523,75 @@ class HostLoop:
             self._goal_deferred_seen = self._goal_deferred_seen or attempt.deferred
             self._active_specialization_last = self.active_task()
 
+        self._last_memory_prior = memory_prior_value
+        self._last_episode_stored = episode_stored
+        self._emit_telemetry(
+            outcome,
+            tick=tick,
+            drift=drift,
+            memory_prior=memory_prior_value,
+            memory_hit=memory_hit,
+            episode_stored=episode_stored,
+            throttle=throttle,
+            homeostasis=homeostasis,
+        )
+        self._spoke_pending = False
+        self._policy_action_pending = ""
+        self._policy_reason_pending = ""
+        self._consolidated_pruned_pending = 0
+        self._probe_affordance_pending = ""
+        self._probe_success_pending = False
+        self._actuation_status_pending = ""
+        self._actuation_goal_pending = ""
+        self._actuation_impatience_pending = 0.0
+        self._actuation_steps_pending = 0
+        self._actuation_preemptions_pending = 0
+        self.last_outcome = outcome
+        self.last_drift = drift
+        self.last_memory_hit = memory_hit
+        self.last_homeostasis = homeostasis
+        self.last_throttle = throttle
+        return outcome
+
+    def _s9_fields(self) -> dict[str, Any]:
+        """Поля телеметрии S9 (SPEC §10) из среды и флагов тика.
+
+        ``RequestEnvironment`` отдаёт снимок через ``telemetry_fields()``
+        (duck-typing): ядро не импортирует S9-специфику (инвариант 1).
+        """
+        getter = getattr(self.environment, "telemetry_fields", None)
+        raw: Mapping[str, Any] = getter() if callable(getter) else {}
+        return {
+            "interp_act": raw.get("interp_act", ""),
+            "interp_result": raw.get("interp_result", ""),
+            "interp_confidence": raw.get("interp_confidence", 0.0),
+            "request_open": raw.get("request_open", False),
+            "time_result": raw.get("time_result", False),
+            "result_in_bus": raw.get("result_in_bus", False),
+            "reply_spoken": raw.get("reply_spoken", False),
+            "request_closed": raw.get("request_closed", False),
+            "deferred": self._goal_deferred_last,
+            "deferred_notice": raw.get("deferred_notice", False),
+            "deferred_recovered": raw.get("deferred_recovered", False),
+            "request_expired": raw.get("request_expired", False),
+            "request_dropped": raw.get("request_dropped", False),
+            "tool_result_len": raw.get("tool_result_len", 0),
+            "state_channel": self.state_channel,
+        }
+
+    def _emit_telemetry(
+        self,
+        outcome: TickOutcome,
+        *,
+        tick: int,
+        drift: bool,
+        memory_prior: float,
+        memory_hit: bool,
+        episode_stored: bool,
+        throttle: ThrottlePlan,
+        homeostasis: HomeostasisState | None,
+    ) -> None:
+        """Записать событие телеметрии (тик или ``log_state``)."""
         self.logger.log(
             free_energy=outcome.result.f,
             valence=outcome.result.valence,
@@ -530,7 +605,7 @@ class HostLoop:
             latency_ms=self.meter.last_latency_s * 1000.0,
             rss_mb=self.meter.last_rss_mb,
             drift=drift,
-            memory_prior=memory_prior_value,
+            memory_prior=memory_prior,
             memory_hit=memory_hit,
             episode_stored=episode_stored,
             spoke=self._spoke_pending,
@@ -566,24 +641,30 @@ class HostLoop:
             channel_contrib=",".join(
                 f"{tag}:{value:.4f}" for tag, value in outcome.channel_contrib
             ),
+            **self._s9_fields(),
         )
-        self._spoke_pending = False
-        self._policy_action_pending = ""
-        self._policy_reason_pending = ""
-        self._consolidated_pruned_pending = 0
-        self._probe_affordance_pending = ""
-        self._probe_success_pending = False
-        self._actuation_status_pending = ""
-        self._actuation_goal_pending = ""
-        self._actuation_impatience_pending = 0.0
-        self._actuation_steps_pending = 0
-        self._actuation_preemptions_pending = 0
-        self.last_outcome = outcome
-        self.last_drift = drift
-        self.last_memory_hit = memory_hit
-        self.last_homeostasis = homeostasis
-        self.last_throttle = throttle
-        return outcome
+
+    def log_state(self) -> None:
+        """Записать событие телеметрии без тика (S9, «нет действия без следа»).
+
+        Нужен для фактов, возникающих между тиками (например,
+        ``request_closed`` после озвучивания ответа): без этого запись о
+        закрытии запроса не попадала бы в журнал до нового хода, который
+        сбрасывает запрос.
+        """
+        outcome = self.last_outcome
+        if outcome is None:
+            return
+        self._emit_telemetry(
+            outcome,
+            tick=self._current_tick,
+            drift=self.last_drift,
+            memory_prior=self._last_memory_prior,
+            memory_hit=self.last_memory_hit,
+            episode_stored=self._last_episode_stored,
+            throttle=self.last_throttle,
+            homeostasis=self.last_homeostasis,
+        )
 
     def mark_spoke(self) -> None:
         """Отметить, что хост сгенерировал реплику (попадёт в телеметрию)."""
@@ -1262,6 +1343,7 @@ def build_host_loop(
         probe_effector=probe_effector,
         actuation_config=config.actuation,
         executor=executor,
+        environment=environment,
         state_channel=config.interp.state_channel,
     )
 

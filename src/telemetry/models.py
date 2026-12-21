@@ -65,6 +65,21 @@ class TelemetryEvent:
         channel_contrib: CSV-вклады каналов шины в F (tag:вклад) — BACKLOG.
         phase: Фаза проекта (из config).
         mode: Режим (game/cooperative/free).
+        interp_act: Тип речевого акта интерпретатора ("" если не вызывался) — S9.
+        interp_result: Нужный результат из закрытого словаря ("" если нет) — S9.
+        interp_confidence: Уверенность интерпретатора [0, 1] — S9.
+        request_open: Открыт ли запрос time (SPEC §5.1) — S9.
+        time_result: Цель time_result удовлетворена (1 в простое) — S9.
+        result_in_bus: Вектор результата включён в u(t) — S9.
+        reply_spoken: Ответ по результату произнесён — S9.
+        request_closed: Результат в шине и ответ произнесён — S9.
+        deferred: Отказ gate по A-мин (отложить) — S9.
+        deferred_notice: Выдан шаблон «перегружен, отложу» — S9.
+        deferred_recovered: Отложенный запрос дошёл до успеха — S9.
+        request_expired: Истёк TTL открытого запроса — S9.
+        request_dropped: Запрос закрыт новым ходом — S9.
+        tool_result_len: Длина текста результата инструмента — S9.
+        state_channel: Признак режима A-мин (канал состояния) — S9.
     """
 
     timestamp: float
@@ -116,3 +131,19 @@ class TelemetryEvent:
     channel_contrib: str
     phase: str
     mode: str
+    # S9 (SPEC §10): дефолты пустые/0 — совместимость с событиями S1–S8.
+    interp_act: str = ""
+    interp_result: str = ""
+    interp_confidence: float = 0.0
+    request_open: bool = False
+    time_result: bool = False
+    result_in_bus: bool = False
+    reply_spoken: bool = False
+    request_closed: bool = False
+    deferred: bool = False
+    deferred_notice: bool = False
+    deferred_recovered: bool = False
+    request_expired: bool = False
+    request_dropped: bool = False
+    tool_result_len: int = 0
+    state_channel: bool = False

@@ -533,6 +533,20 @@ replay событие `submit_result` (текст/вектор/тик) пише�
 Все изменения — аддитивные с дефолтами, сохраняющими контур S1–S8 при
 `InterpConfig.enabled=False` / `state_channel=False`.
 
+### 9.1 T4.0: фактический результат на реальном `mcp-server-time`
+
+Проверено на реальном `mcp-server-time` (запуск `uvx mcp-server-time`,
+`provenance=OFFICIAL` в `configs/integrations.toml`): `tools/list` для
+`get_current_time` отдаёт
+`ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)`
+(те же аннотации у `convert_time` и `get_time_ago`). `classify_reversible(
+annotations, trusted=True)` → **`reversible=True`**; аффорданс
+`get_current_time` получает `reversible=True` и допускается к автономному
+обращению через `ACT_REVERSIBLE`. Проверка — opt-in тест
+`test_real_time_server_tools_list` (`KODA_TEST_REAL_TIME_MCP=1`); без
+`readOnlyHint` или при недоверенном источнике — `reversible=False`
+(fail-safe, ADR-0012 §4; `ToolRoute.reversible` по умолчанию `False`).
+
 ---
 
 ## 10. Телеметрия и наблюдаемость

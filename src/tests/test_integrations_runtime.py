@@ -50,9 +50,12 @@ class TestHashTextToVector:
 class _FakeClient:
     """Минимальный fake MCP-клиент (без I/O)."""
 
-    def __init__(self, text: str = "ok", *, error: bool = False) -> None:
+    def __init__(
+        self, text: str = "ok", *, error: bool = False, success: bool = True
+    ) -> None:
         self._text = text
         self._error = error
+        self._success = success
         self.last_args: dict[str, str] | None = None
 
     def call_tool(self, name: str, arguments: object = None) -> object:
@@ -64,7 +67,7 @@ class _FakeClient:
         if self._error:
             raise MCPClientError("boom")
         self.last_args = arguments  # type: ignore[assignment]
-        return _Result(True, self._text)
+        return _Result(self._success, self._text)
 
 
 def _routes(
@@ -104,6 +107,7 @@ class TestProbeTransport:
         obs = transport(Affordance("nope", SignalCategory.EXTEROCEPTIVE))
         assert obs.data == ()
         assert obs.text == ""
+        assert "no MCP route" in obs.error
 
     def test_error_isolated(self) -> None:
         transport = ProbeTransport(
@@ -112,6 +116,26 @@ class TestProbeTransport:
         obs = transport(Affordance("echo", SignalCategory.EXTEROCEPTIVE))
         assert obs.data == ()
         assert obs.text == ""
+        assert "boom" in obs.error
+
+    def test_failed_tool_result_carries_reason(self) -> None:
+        transport = ProbeTransport(
+            _routes({"echo": (_FakeClient("is_error", success=False), "echo", {})})
+        )
+        obs = transport(Affordance("echo", SignalCategory.EXTEROCEPTIVE))
+        assert obs.data == ()
+        assert "failed" in obs.error
+        assert "is_error" in obs.error
+
+    def test_default_route_is_not_reversible(self) -> None:
+        """Fail-safe дефолт: маршрут без классификации — необратим (ADR-0012 §4)."""
+        from src.integrations.runtime import ToolRoute
+
+        route = ToolRoute(_FakeClient(), "t")  # type: ignore[arg-type]
+        assert route.reversible is False
+        transport = ProbeTransport(_routes({"legacy": (_FakeClient(), "legacy", {})}))
+        affordance = transport.affordances().find("legacy")
+        assert affordance is not None and affordance.reversible is False
 
     def test_affordances_from_routes(self) -> None:
         transport = ProbeTransport(

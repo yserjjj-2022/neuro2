@@ -25,7 +25,13 @@ from src.host.gate import (
 )
 from src.host.loop import HostLoop
 from src.host.request_environment import RequestEnvironment
-from src.interp import ActKind, InputInterpretation, InputInterpreter, ResultKind
+from src.interp import (
+    ActKind,
+    InputInterpretation,
+    InputInterpreter,
+    ResultKind,
+    operator_window,
+)
 from src.speech.controller import SpeechController, SpeechDecision
 from src.speech.history import ConversationHistory
 from src.speech.intent import (
@@ -156,12 +162,23 @@ class ChatSession:
         self._last_turn_at = now
         self._last_pause_s = pause_s
 
-        # S9 (срез 2–3): интерпретатор входа → решение хоста «действовать».
-        # Ветка «уточнить» и телеметрия — срез 4.
+        # S9 (срезы 2–4): интерпретатор входа → решение хоста
+        # «действовать / уточнить» (SPEC §3.4).
         if self.interpreter is not None and self.environment is not None:
             interpretation = self._interpret_turn(user_input)
+            self.environment.note_interp(
+                act=interpretation.act.value,
+                result=(
+                    interpretation.result.value
+                    if interpretation.result is not None
+                    else ""
+                ),
+                confidence=interpretation.confidence,
+            )
             if self._should_act(interpretation):
                 return self._handle_s9_act(user_input, pause_s)
+            if self._should_clarify(interpretation):
+                return self._handle_s9_clarify(user_input, pause_s)
 
         self._advance_loop(user_input)
         self.history.add_user(user_input)
@@ -300,16 +317,8 @@ class ChatSession:
         """
         assert self.interpreter is not None
         window_turns = self.interpreter.window_turns
-        prior = [
-            str(m.get("content", ""))
-            for m in self.history.as_messages()
-            if m.get("role") == "user"
-        ]
-        if window_turns > 1:
-            turns = [*prior[-(window_turns - 1) :], user_input]
-        else:
-            turns = [user_input]
-        return self.interpreter.interpret(turns)
+        turns = operator_window(self.history.as_messages(), window_turns=window_turns)
+        return self.interpreter.interpret([*turns, user_input])
 
     def _should_act(self, interpretation: InputInterpretation) -> bool:
         """Решение хоста «действовать» (SPEC §3.4, счастливый путь)."""
@@ -319,6 +328,65 @@ class ChatSession:
             and interpretation.result is ResultKind.TIME_NOW
             and interpretation.confidence >= self.interpreter.min_confidence
         )
+
+    def _should_clarify(self, interpretation: InputInterpretation) -> bool:
+        """Решение хоста «уточнить» (SPEC §3.4): time_now с низкой уверенностью."""
+        assert self.interpreter is not None
+        return (
+            interpretation.act is ActKind.REQUEST
+            and interpretation.result is ResultKind.TIME_NOW
+            and interpretation.confidence < self.interpreter.min_confidence
+        )
+
+    def _handle_s9_clarify(self, user_input: str, pause_s: float) -> bool:
+        """S9-ход «уточнить»: без инструмента, вторая LLM задаёт вопрос.
+
+        Запрос не открывается (``request_open=0``), время не выдумывается:
+        при ``confidence < min_confidence`` хост просит уточнить запрос.
+        """
+        del pause_s
+        env = self.environment
+        assert env is not None
+        self._advance_loop(user_input)
+        self.history.add_user(user_input)
+
+        outcome = self.loop.last_outcome
+        f = outcome.result.f if outcome is not None else 0.0
+        valence = outcome.result.valence if outcome is not None else 0.0
+        stress = outcome.result.allostatic_stress if outcome is not None else 0.0
+        task = self._active_task()
+        gate_decision = self.gate.request(
+            ActionRequest(
+                name="speak",
+                tier=CapabilityTier.T1,
+                reversible=True,
+                reason="clarify",
+                capabilities=frozenset({Capability.SPEAK}),
+            )
+        )
+        if not gate_decision.allowed:
+            self.output_fn("[хост промолчал]")
+            return True
+        reply = self.controller.respond(
+            user_text=user_input,
+            f=f,
+            valence=valence,
+            stress=stress,
+            task=task,
+            history=self.history.as_messages()[:-1],  # без текущей реплики
+            new_message=True,
+            goal="clarify",
+            partner_name="",
+            decision=None,
+            tool_result=None,
+        )
+        if reply is None:
+            self.output_fn("[хост промолчал]")
+            return True
+        self.loop.mark_spoke()
+        self.history.add_assistant(reply)
+        self.output_fn(reply)
+        return True
 
     def _handle_s9_act(self, user_input: str, pause_s: float) -> bool:
         """S9-ход «действовать»: запрос → тики → озвучивание результата.
@@ -413,6 +481,9 @@ class ChatSession:
             return True
         if tool_result is not None:
             env.mark_reply_spoken()
+            # «Нет действия без следа» (SPEC §11, инв. 5): фиксируем
+            # request_closed=1 в журнале сразу после озвучивания.
+            self.loop.log_state()
         self.loop.mark_spoke()
         self.history.add_assistant(reply)
         self.output_fn(reply)
@@ -501,6 +572,8 @@ class ChatSession:
             self.output_fn("[хост промолчал]")
             return False
         env.mark_reply_spoken()
+        # «Нет действия без следа» (SPEC §11, инв. 5): request_closed=1.
+        self.loop.log_state()
         self.loop.mark_spoke()
         self.history.add_assistant(reply)
         self.output_fn(reply)
