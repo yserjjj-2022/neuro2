@@ -47,6 +47,7 @@ from src.host.gate import (
     Capability,
     CapabilityGate,
     CapabilityTier,
+    GateDenialReason,
 )
 from src.host.goal_director import Environment, GoalDirector
 from src.host.probe import ProbeEffector, ProbeFn
@@ -150,6 +151,9 @@ class HostLoop:
     actuation_config: ActuationConfig | None = None
     executor: ActuatorExecutor | None = None
     goal_director: GoalDirector | None = None
+    # A-мин (S9, ADR-0017): `ThrottlePlan.active` → отзыв ACT_REVERSIBLE у
+    # gate зондирования. Дефолт False → поведение S1–S8 идентично.
+    state_channel: bool = False
     importance: Vector | None = None
     clock: Callable[[], float] = time.time
     _prev_now: float | None = field(default=None, init=False, repr=False)
@@ -174,6 +178,8 @@ class HostLoop:
     _spoke_pending: bool = field(default=False, init=False, repr=False)
     _base_k: int = field(default=0, init=False, repr=False)
     _throttle_streak: int = field(default=0, init=False, repr=False)
+    _throttle_revoked: bool = field(default=False, init=False, repr=False)
+    _throttle_revoked_was_granted: bool = field(default=False, init=False, repr=False)
     _escape_hatch_pending: bool = field(default=False, init=False, repr=False)
     _partner_trust_pending: float = field(default=0.0, init=False, repr=False)
     _partner_uncertainty_pending: float = field(default=0.0, init=False, repr=False)
@@ -200,6 +206,8 @@ class HostLoop:
     _goal_attempt_last: int = field(default=0, init=False, repr=False)
     _goal_achieved_last: bool = field(default=False, init=False, repr=False)
     _goal_call_status_last: str = field(default="", init=False, repr=False)
+    _goal_deferred_last: bool = field(default=False, init=False, repr=False)
+    _goal_deferred_seen: bool = field(default=False, init=False, repr=False)
     _active_specialization_last: str = field(default="", init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -373,6 +381,28 @@ class HostLoop:
             # Обратимость: восстановить базовое k, когда сигнал нормализовался.
             self.pipeline.voting.set_k(self._base_k)
             self._throttle_streak = 0
+        # A-мин (S9, ADR-0017): канал состояния. При `state_channel=True`
+        # `ThrottlePlan.active` отзывает право обратимого действия у gate
+        # зондирования (временный отказ → «отложить»), при нормализации —
+        # возвращает только то, что было выдано до отзыва. При
+        # `state_channel=False` gate не трогается (S1–S8).
+        if self.state_channel and self.probe_effector is not None:
+            gate = self.probe_effector.gate
+            if throttle.active:
+                if not self._throttle_revoked:
+                    self._throttle_revoked_was_granted = (
+                        Capability.ACT_REVERSIBLE in gate.granted
+                    )
+                    gate.revoke(
+                        Capability.ACT_REVERSIBLE,
+                        reason=GateDenialReason.THROTTLE_REVOKED,
+                    )
+                    self._throttle_revoked = True
+            elif self._throttle_revoked:
+                if self._throttle_revoked_was_granted:
+                    gate.grant(Capability.ACT_REVERSIBLE)
+                self._throttle_revoked = False
+                self._throttle_revoked_was_granted = False
         # Escape hatch (S4-долг): при удержании throttle дольше порога хост
         # получает право сообщить оператору о перегрузке, не жгя дорогой
         # инициативный LLM-вызов. Триггер — удержание, а не мгновение
@@ -483,6 +513,8 @@ class HostLoop:
             self._goal_attempt_last = attempt.attempts
             self._goal_achieved_last = attempt.achieved
             self._goal_call_status_last = attempt.call_status
+            self._goal_deferred_last = attempt.deferred
+            self._goal_deferred_seen = self._goal_deferred_seen or attempt.deferred
             self._active_specialization_last = self.active_task()
 
         self.logger.log(
@@ -855,6 +887,17 @@ class HostLoop:
         return self.executor is not None
 
     @property
+    def last_goal_deferred(self) -> bool:
+        """Последний тик целевого контура — «отложено» (S9, ADR-0017)."""
+        return self._goal_deferred_last
+
+    def consume_goal_deferred(self) -> bool:
+        """Был ли отказ gate по throttle с прошлого вызова (сбрасывает флаг)."""
+        deferred = self._goal_deferred_seen
+        self._goal_deferred_seen = False
+        return deferred
+
+    @property
     def last_actuation_goal(self) -> str:
         """Бегущая активация последнего тика ("" — ничего не бежит) — S8."""
         return self._actuation_goal_pending
@@ -1219,6 +1262,7 @@ def build_host_loop(
         probe_effector=probe_effector,
         actuation_config=config.actuation,
         executor=executor,
+        state_channel=config.interp.state_channel,
     )
 
     if config.goal.enabled and environment is not None:

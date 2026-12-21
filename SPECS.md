@@ -31,7 +31,7 @@
 | `host` | [SPEC](src/host/SPEC.md) | [PLAN](src/host/PLAN.md) | [README](src/host/README.md) | ✅ реализовано (S1/S2/S4/S6/S7) | S1/S2/S4/S6/S7 |
 | `config` | [SPEC](src/config/SPEC.md) | [PLAN](src/config/PLAN.md) | [README](src/config/README.md) | ✅ реализовано (S1/S2/S3/S4/S7) | S1–S4/S7 |
 | `speech` | [SPEC](src/speech/SPEC.md) | [PLAN](src/speech/PLAN.md) | [README](src/speech/README.md) | ✅ реализовано (S3/S4/S7) | S3/S4/S7 |
-| `interp` | [SPEC](src/interp/SPEC.md) | [PLAN](src/interp/PLAN.md) | [README](src/interp/README.md) | ✅ срез 1–2: интерпретатор + time_goal/счастливый путь | S9 |
+| `interp` | [SPEC](src/interp/SPEC.md) | [PLAN](src/interp/PLAN.md) | [README](src/interp/README.md) | ✅ срез 1–3: интерпретатор, time_goal, A-мин/deferred | S9 |
 | `tm` | [SPEC](src/tm/SPEC.md) | [PLAN](src/tm/PLAN.md) | [README](src/tm/README.md) | ✅ реализовано (S5) | S5 |
 | `core/selfcontrol` | [SPEC](src/core/selfcontrol/SPEC.md) | — | [README](src/core/selfcontrol/README.md) | ✅ реализовано (S6/S7) | S6/S7 |
 | `core/factorization` | [SPEC](src/core/factorization/SPEC.md) | — | [README](src/core/factorization/README.md) | ✅ реализовано (S6) | S6 |

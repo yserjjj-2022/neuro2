@@ -25,13 +25,7 @@ from src.host.gate import (
 )
 from src.host.loop import HostLoop
 from src.host.request_environment import RequestEnvironment
-from src.interp import (
-    ActKind,
-    InputInterpretation,
-    InputInterpreter,
-    ResultKind,
-    operator_window,
-)
+from src.interp import ActKind, InputInterpretation, InputInterpreter, ResultKind
 from src.speech.controller import SpeechController, SpeechDecision
 from src.speech.history import ConversationHistory
 from src.speech.intent import (
@@ -47,6 +41,9 @@ logger = logging.getLogger(__name__)
 _CLEAR = "/clear"
 _QUIT = "/quit"
 _NAME = "/name "
+# Детерминированный шаблон при отказе gate по ThrottlePlan (SPEC §8.1):
+# только для THROTTLE_REVOKED, без LLM, выдуманного времени нет.
+_OVERLOAD_NOTICE = "Сейчас перегружен, отложу запрос."
 
 
 class ChatSession:
@@ -145,6 +142,12 @@ class ChatSession:
         if not user_input:
             return True
 
+        # S9 (SPEC §8.1): новый ход закрывает открытый запрос без результата —
+        # старый отложенный результат не озвучивается в новом ходе.
+        if self.environment is not None and self.interpreter is not None:
+            self.environment.reset()
+            self.loop.consume_goal_deferred()
+
         # Тайминг диалога (S5): нормированная пауза с прошлой реплики.
         now = self.clock()
         pause_s = (
@@ -153,8 +156,8 @@ class ChatSession:
         self._last_turn_at = now
         self._last_pause_s = pause_s
 
-        # S9 (срез 2): интерпретатор входа → решение хоста «действовать».
-        # Ветки «уточнить», deferred и телеметрия — срезы 3–4.
+        # S9 (срез 2–3): интерпретатор входа → решение хоста «действовать».
+        # Ветка «уточнить» и телеметрия — срез 4.
         if self.interpreter is not None and self.environment is not None:
             interpretation = self._interpret_turn(user_input)
             if self._should_act(interpretation):
@@ -297,11 +300,15 @@ class ChatSession:
         """
         assert self.interpreter is not None
         window_turns = self.interpreter.window_turns
-        messages = [
-            *self.history.as_messages(),
-            {"role": "user", "content": user_input},
+        prior = [
+            str(m.get("content", ""))
+            for m in self.history.as_messages()
+            if m.get("role") == "user"
         ]
-        turns = operator_window(messages, window_turns=window_turns)
+        if window_turns > 1:
+            turns = [*prior[-(window_turns - 1) :], user_input]
+        else:
+            turns = [user_input]
         return self.interpreter.interpret(turns)
 
     def _should_act(self, interpretation: InputInterpretation) -> bool:
@@ -363,6 +370,18 @@ class ChatSession:
             )
 
         tool_result = env.carrier.text or None
+        # A-мин (SPEC §8.1): отказ gate по ThrottlePlan → шаблон без LLM,
+        # запрос остаётся открытым (повтор в пределах TTL, см. pump()).
+        if (
+            tool_result is None
+            and env.request_open
+            and self.loop.consume_goal_deferred()
+        ):
+            env.mark_deferred(notice=True)
+            self.loop.mark_spoke()
+            self.history.add_assistant(_OVERLOAD_NOTICE)
+            self.output_fn(_OVERLOAD_NOTICE)
+            return True
         gate_decision = self.gate.request(
             ActionRequest(
                 name="speak",
@@ -394,6 +413,94 @@ class ChatSession:
             return True
         if tool_result is not None:
             env.mark_reply_spoken()
+        self.loop.mark_spoke()
+        self.history.add_assistant(reply)
+        self.output_fn(reply)
+        return True
+
+    def pump(self, max_ticks: int | None = None) -> bool:
+        """Прогнать тики отложенного запроса без нового ввода (SPEC §8.1).
+
+        Вызывается между ходами (CLI — перед чтением ввода): пока запрос
+        открыт и TTL не истёк, целевой контур повторяет цепочку на каждом
+        тике. При успехе результат озвучивается сразу (``deferred_recovered``);
+        при истечении TTL запрос закрывается без второго сообщения.
+
+        Args:
+            max_ticks: Ограничение тиков (None → ``request_ttl_ticks`` среды).
+
+        Returns:
+            True, если результат получен и озвучен.
+        """
+        env = self.environment
+        if (
+            env is None
+            or self.interpreter is None
+            or not env.request_open
+            or env.reply_spoken
+        ):
+            return False
+        limit = env.request_ttl_ticks if max_ticks is None else max_ticks
+        for _ in range(limit):
+            if not env.request_open or env.reply_spoken:
+                break
+            self.loop.step_once(self._tick)
+            self._tick += 1
+            if env.carrier.text and not env.reply_spoken:
+                extra = 0
+                while (
+                    env.request_open
+                    and not env.reply_spoken
+                    and not env.result_in_bus
+                    and extra < 4
+                ):
+                    self.loop.step_once(self._tick)
+                    self._tick += 1
+                    extra += 1
+                return self._speak_deferred_result()
+        return False
+
+    def _speak_deferred_result(self) -> bool:
+        """Озвучить результат отложенного запроса без нового ввода (SPEC §8.1)."""
+        env = self.environment
+        assert env is not None
+        tool_result = env.carrier.text or None
+        if tool_result is None or env.reply_spoken:
+            return False
+        outcome = self.loop.last_outcome
+        f = outcome.result.f if outcome is not None else 0.0
+        valence = outcome.result.valence if outcome is not None else 0.0
+        stress = outcome.result.allostatic_stress if outcome is not None else 0.0
+        task = self._active_task()
+        gate_decision = self.gate.request(
+            ActionRequest(
+                name="speak",
+                tier=CapabilityTier.T1,
+                reversible=True,
+                reason="tool_result",
+                capabilities=frozenset({Capability.SPEAK}),
+            )
+        )
+        if not gate_decision.allowed:
+            self.output_fn("[хост промолчал]")
+            return False
+        reply = self.controller.respond(
+            user_text=self._last_message,
+            f=f,
+            valence=valence,
+            stress=stress,
+            task=task,
+            history=self.history.as_messages(),
+            new_message=False,
+            goal="respond",
+            partner_name="",
+            decision=SpeechDecision(speak=True, reason="tool_result"),
+            tool_result=tool_result,
+        )
+        if reply is None:
+            self.output_fn("[хост промолчал]")
+            return False
+        env.mark_reply_spoken()
         self.loop.mark_spoke()
         self.history.add_assistant(reply)
         self.output_fn(reply)
@@ -453,6 +560,8 @@ class ChatSession:
         """
         turns = 0
         while max_turns == 0 or turns < max_turns:
+            # S9 (SPEC §8.1): отложенный запрос повторяется без нового ввода.
+            self.pump()
             try:
                 user_input = self.input_fn("> ")
             except EOFError:

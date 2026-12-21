@@ -259,6 +259,26 @@ class TestGateDenialReason:
         decision = gate.request(self._req())
         assert decision.denial is GateDenialReason.MISSING_CAPABILITY
 
+    def test_mixed_denial_is_missing_capability(self) -> None:
+        """Throttle + постоянный отказ → MISSING_CAPABILITY (не откладывать)."""
+        gate = CapabilityGate(
+            max_tier=CapabilityTier.T4,
+            granted=frozenset({Capability.ACT_REVERSIBLE}),
+        )
+        gate.revoke(Capability.ACT_REVERSIBLE, reason=GateDenialReason.THROTTLE_REVOKED)
+        # READ не выдавалось вовсе (постоянный отказ) + ACT_REVERSIBLE по throttle.
+        decision = gate.request(self._req())
+        assert decision.allowed is False
+        assert decision.denial is GateDenialReason.MISSING_CAPABILITY
+
+    def test_throttle_revoked_only_when_all_missing_revoked(self) -> None:
+        gate = CapabilityGate(max_tier=CapabilityTier.T4)
+        gate.revoke(Capability.READ, reason=GateDenialReason.THROTTLE_REVOKED)
+        gate.revoke(Capability.ACT_REVERSIBLE, reason=GateDenialReason.THROTTLE_REVOKED)
+        decision = gate.request(self._req())
+        assert decision.allowed is False
+        assert decision.denial is GateDenialReason.THROTTLE_REVOKED
+
     def test_tier_exceeded(self) -> None:
         gate = CapabilityGate(max_tier=CapabilityTier.T1)
         decision = gate.request(self._req())

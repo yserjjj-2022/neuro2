@@ -115,6 +115,9 @@ class GoalAttempt:
             Невыполненная предпосылка оставляет это имя, но запуска нет.
         launched_goal: Идентификатор **фактически запущенного** листа (событие
             запуска от исполнителя), "" если запуска не было.
+        deferred: Терминальный исход этого тика — временный отказ gate по
+            ``ThrottlePlan`` (``ActuationResult.deferred``, ADR-0017): попытка
+            не сгорела, запрос «отложен» (``reason="deferred (throttle)"``).
     """
 
     goal: Goal | None
@@ -127,6 +130,7 @@ class GoalAttempt:
     chain_goal: str = ""
     launched_goal: str = ""
     planned_first_action: str = ""
+    deferred: bool = False
 
 
 def _first_action(node: Node) -> Node | None:
@@ -290,6 +294,16 @@ class GoalDirector:
     def window(self) -> OptionWindow:
         """Мемоизированный снимок окна опций (с наложенными декларациями)."""
         return self._window
+
+    @property
+    def attempts(self) -> int:
+        """Число попыток текущей цели (S8 pass 2)."""
+        return self._attempts
+
+    @property
+    def exhausted(self) -> bool:
+        """Исчерпаны ли попытки текущей цели (``attempts >= max_attempts``)."""
+        return self._exhausted
 
     def tick(self, tick: int) -> GoalAttempt:
         """Провести тик целевого контура (наблюдение → цель → исполнение).
@@ -507,6 +521,9 @@ class GoalDirector:
         # Фактический запуск — только из события исполнителя, не из структуры.
         self._launched_goal = outcome.started_goal or ""
         if not self._launched_goal:
+            if outcome.last_deferred:
+                # Временный отказ gate на старте: отложить, а не тратить попытку.
+                return self._defer(goal, facts)
             # Дерево терминально на старте без запуска действия: невыполненная
             # предпосылка (Condition провалился) → честный провал попытки.
             self._running = False
@@ -678,6 +695,10 @@ class GoalDirector:
                 self._launched_goal,
                 self._planned_first_action,
             )
+        if outcome.last_deferred:
+            # Временный отказ gate по ThrottlePlan (ADR-0017): «отложить»,
+            # попытка не сгорает, запрос остаётся открытым.
+            return self._defer(goal, after)
         self._finish_failed()
         detail = f": {outcome.last_reason}" if outcome.last_reason else ""
         return GoalAttempt(
@@ -691,6 +712,30 @@ class GoalDirector:
             self._chain_goal,
             self._launched_goal,
             self._planned_first_action,
+        )
+
+    def _defer(self, goal: Goal, facts: Mapping[str, float]) -> GoalAttempt:
+        """Отложить попытку: временный отказ gate по ``ThrottlePlan`` (ADR-0017).
+
+        Попытка **не сгорает** (``attempts`` не увеличивается, ``exhausted`` не
+        выставляется); ставится анти-дребезг ``cooldown``. На следующем тике
+        цель перезапускается штатно, если throttle нормализовался.
+        """
+        self._running = False
+        self._tree = None
+        self._cooldown = self.cooldown_ticks
+        return GoalAttempt(
+            goal=goal,
+            reason="deferred (throttle)",
+            trace=self._trace,
+            call_status=self._call_status,
+            observed_after=facts,
+            achieved=False,
+            attempts=self._attempts,
+            chain_goal=self._chain_goal,
+            launched_goal=self._launched_goal,
+            planned_first_action=self._planned_first_action,
+            deferred=True,
         )
 
     def _finish_failed(self) -> None:

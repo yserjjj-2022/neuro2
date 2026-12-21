@@ -201,12 +201,15 @@ class CapabilityGate:
         missing = req.capabilities - self._granted
         if missing:
             names = ",".join(sorted(c.value for c in missing))
-            denial = GateDenialReason.MISSING_CAPABILITY
-            for cap in sorted(missing, key=lambda c: c.value):
-                recorded = self._revocation_reasons.get(cap)
-                if recorded is not None:
-                    denial = recorded
-                    break
+            denials = {
+                self._revocation_reasons.get(cap, GateDenialReason.MISSING_CAPABILITY)
+                for cap in missing
+            }
+            denial = (
+                GateDenialReason.THROTTLE_REVOKED
+                if denials == {GateDenialReason.THROTTLE_REVOKED}
+                else GateDenialReason.MISSING_CAPABILITY
+            )
             decision = GateDecision(
                 allowed=False,
                 reason=f"denied {req.name}: missing capabilities [{names}]",

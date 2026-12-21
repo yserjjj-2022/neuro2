@@ -148,3 +148,90 @@ class TestRequestEnvironment:
             RequestEnvironment(result_dim=0)
         with pytest.raises(ValueError):
             RequestEnvironment(result_hold_ticks=-1)
+        with pytest.raises(ValueError):
+            RequestEnvironment(request_ttl_ticks=0)
+
+
+class TestRequestEnvironmentLifecycle:
+    """TTL и флаги deferred-жизненного цикла (S9, срез 3, SPEC §8.1)."""
+
+    def test_ttl_expires_request(self) -> None:
+        env = RequestEnvironment(request_ttl_ticks=3)
+        env.open_request(tick=0)
+        env.read(1, 0.0)
+        env.read(2, 0.0)
+        assert env.request_open is True
+        env.read(3, 0.0)  # 3 тика с открытия → TTL истёк
+        assert env.request_open is False
+        assert env.time_result is True
+        assert env.request_closed is False
+        assert env.last_close_reason == "ttl"
+        assert env.last_expired is True
+        assert env.request_dropped is False
+
+    def test_observe_also_checks_ttl(self) -> None:
+        env = RequestEnvironment(request_ttl_ticks=2)
+        env.open_request(tick=0)
+        env.read(1, 0.0)
+        assert env.observe()["request_open"] == 1.0
+        env.read(2, 0.0)
+        assert env.observe()["request_open"] == 0.0
+        assert env.observe()["time_result"] == 1.0
+
+    def test_open_request_resets_expired(self) -> None:
+        env = RequestEnvironment(request_ttl_ticks=1)
+        env.open_request(tick=0)
+        env.read(1, 0.0)
+        assert env.last_expired is True
+        env.open_request(tick=2)
+        assert env.last_expired is False
+        assert env.request_open is True
+
+    def test_successful_request_not_expired_by_ttl(self) -> None:
+        """Успешный (озвученный) запрос не просрочивается по TTL."""
+        env = RequestEnvironment(request_ttl_ticks=3)
+        env.open_request(tick=0)
+        env.submit_result("12:00", (1.0, 0.0, 0.0, 0.0), tick=1)
+        env.read(2, 0.0)
+        assert env.result_in_bus is True
+        env.mark_reply_spoken()
+        env.read(30, 0.0)
+        assert env.request_open is True
+        assert env.last_expired is False
+        assert env.last_close_reason == ""
+        assert env.carrier.text == "12:00"
+        assert env.request_closed is True
+
+    def test_reset_marks_dropped(self) -> None:
+        env = RequestEnvironment()
+        env.open_request(tick=0)
+        env.reset()
+        assert env.request_open is False
+        assert env.time_result is True
+        assert env.last_close_reason == "reset"
+        assert env.request_dropped is True
+
+    def test_reset_without_open_request_not_dropped(self) -> None:
+        env = RequestEnvironment()
+        env.reset()
+        assert env.request_dropped is False
+        assert env.last_close_reason == ""
+
+    def test_deferred_flags_and_recovery(self) -> None:
+        env = RequestEnvironment()
+        env.open_request(tick=0)
+        env.mark_deferred(notice=True)
+        assert env.deferred_notice is True
+        assert env.deferred_recovered is False
+        env.submit_result("12:00", (1.0, 0.0, 0.0, 0.0), tick=1)
+        assert env.deferred_recovered is True
+        # Новый запрос сбрасывает флаги deferred.
+        env.open_request(tick=2)
+        assert env.deferred_notice is False
+        assert env.deferred_recovered is False
+
+    def test_submit_without_deferred_not_recovered(self) -> None:
+        env = RequestEnvironment()
+        env.open_request(tick=0)
+        env.submit_result("12:00", (1.0, 0.0, 0.0, 0.0), tick=1)
+        assert env.deferred_recovered is False

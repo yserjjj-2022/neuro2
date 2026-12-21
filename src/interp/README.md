@@ -32,3 +32,11 @@ effect=Effect(time_result, 1.0), guard=Guard(request_open, 1.0))`.
 ```python
 from src.interp.time_goal import time_declarations, time_outcomes
 ```
+
+## Срез 3: A-мин и deferred
+
+`InterpConfig.state_channel=True` → `HostLoop` отзывает `ACT_REVERSIBLE` при
+`ThrottlePlan.active`; `GoalDirector._defer` не тратит попытку; `ChatSession`
+выдаёт шаблон «Сейчас перегружен, отложу запрос.» и повторяет запрос через
+`pump()` без нового ввода. TTL — `request_ttl_ticks` (старт 20 тиков).
+Подробности — `SPEC.md` (срез 3), `stages/S9_SPEC.md` §8.1, ADR-0017.

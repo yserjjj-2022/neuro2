@@ -44,6 +44,7 @@ class RequestEnvironment:
         period: Сегмент читается каждый тик.
         result_dim: Размерность вектора результата (> 0).
         result_hold_ticks: Сколько тиков вектор держится в шине (>= 0).
+        request_ttl_ticks: Срок жизни открытого запроса в тиках (>= 1).
         carrier: Переносчик текста результата.
     """
 
@@ -56,6 +57,7 @@ class RequestEnvironment:
         *,
         result_dim: int = 4,
         result_hold_ticks: int = 1,
+        request_ttl_ticks: int = 20,
     ) -> None:
         """Создать среду запроса.
 
@@ -63,16 +65,23 @@ class RequestEnvironment:
             result_dim: Размерность вектора результата (> 0).
             result_hold_ticks: Сколько тиков вектор результата держится в
                 шине начиная со следующего после ``submit_result`` (>= 0).
+            request_ttl_ticks: Срок жизни открытого запроса в тиках (>= 1);
+                считается от ``open_request`` (SPEC §8.1; под throttle с
+                ``dt_scale=2`` растягивается по реальному времени вдвое).
 
         Raises:
-            ValueError: Если ``result_dim < 1`` или ``result_hold_ticks < 0``.
+            ValueError: Если ``result_dim < 1``, ``result_hold_ticks < 0``
+                или ``request_ttl_ticks < 1``.
         """
         if result_dim < 1:
             raise ValueError(f"result_dim must be >= 1, got {result_dim}")
         if result_hold_ticks < 0:
             raise ValueError(f"result_hold_ticks must be >= 0, got {result_hold_ticks}")
+        if request_ttl_ticks < 1:
+            raise ValueError(f"request_ttl_ticks must be >= 1, got {request_ttl_ticks}")
         self.result_dim = result_dim
         self.result_hold_ticks = result_hold_ticks
+        self.request_ttl_ticks = request_ttl_ticks
         self.carrier = ResultCarrier()
         self._request_open = False
         self._time_result = True
@@ -81,8 +90,14 @@ class RequestEnvironment:
         self._vector: tuple[float, ...] = ()
         self._submitted_tick: int | None = None
         self._hold_left = 0
+        self._opened_tick: int | None = None
         self._current_tick = 0
         self._last_close_reason = ""
+        self._last_expired = False
+        self._deferred_seen = False
+        self._deferred_notice = False
+        self._deferred_recovered = False
+        self._request_dropped = False
 
     @property
     def dim(self) -> int:
@@ -124,8 +139,59 @@ class RequestEnvironment:
         """Причина последнего закрытия запроса ("ttl"|"reset"|"new"|"")."""
         return self._last_close_reason
 
+    @property
+    def opened_tick(self) -> int | None:
+        """Тик открытия текущего/последнего запроса (None — не открывался)."""
+        return self._opened_tick
+
+    @property
+    def last_expired(self) -> bool:
+        """Истёк ли TTL в последний раз (сбрасывается при ``open_request``)."""
+        return self._last_expired
+
+    @property
+    def deferred_notice(self) -> bool:
+        """Выдан ли оператору шаблон «перегружен, отложу» (SPEC §8.1)."""
+        return self._deferred_notice
+
+    @property
+    def deferred_recovered(self) -> bool:
+        """Дошёл ли отложенный запрос до успеха (SPEC §8.1)."""
+        return self._deferred_recovered
+
+    @property
+    def request_dropped(self) -> bool:
+        """Был ли открытый запрос закрыт новым ходом (``reset``)."""
+        return self._request_dropped
+
+    def mark_deferred(self, *, notice: bool = False) -> None:
+        """Отметить отложенный запрос (отказ gate по ``ThrottlePlan``).
+
+        Args:
+            notice: Выдан ли оператору детерминированный шаблон.
+        """
+        self._deferred_seen = True
+        if notice:
+            self._deferred_notice = True
+
+    def _check_ttl(self) -> None:
+        """Закрыть запрос по TTL, если срок жизни истёк (SPEC §8.1).
+
+        TTL считается в тиках от ``open_request``; под throttle с
+        ``dt_scale=2`` по реальному времени растягивается вдвое.
+        """
+        if (
+            self._request_open
+            and not self._reply_spoken
+            and self._opened_tick is not None
+            and self._current_tick - self._opened_tick >= self.request_ttl_ticks
+        ):
+            self.close_request(reason="ttl")
+            self._last_expired = True
+
     def observe(self) -> Mapping[str, float]:
         """Снимок фактов для целевого контура (Environment)."""
+        self._check_ttl()
         return {
             "request_open": 1.0 if self._request_open else 0.0,
             "time_result": 1.0 if self.time_result else 0.0,
@@ -147,6 +213,12 @@ class RequestEnvironment:
         self._vector = ()
         self._submitted_tick = None
         self._hold_left = 0
+        self._opened_tick = self._current_tick if tick is None else tick
+        self._last_expired = False
+        self._deferred_seen = False
+        self._deferred_notice = False
+        self._deferred_recovered = False
+        self._request_dropped = False
         self.carrier.clear()
 
     def submit_result(
@@ -174,6 +246,8 @@ class RequestEnvironment:
         self._hold_left = self.result_hold_ticks
         self._result_in_bus = False
         self._time_result = True
+        if self._deferred_seen:
+            self._deferred_recovered = True
         self.carrier.put(affordance, text, tick)
 
     def mark_reply_spoken(self) -> None:
@@ -200,6 +274,7 @@ class RequestEnvironment:
         """Новый ход: закрыть открытый запрос и очистить прошлый результат."""
         if self._request_open:
             self.close_request(reason="reset")
+            self._request_dropped = True
         else:
             self._vector = ()
             self._submitted_tick = None
@@ -224,6 +299,7 @@ class RequestEnvironment:
         """
         del now
         self._current_tick = tick
+        self._check_ttl()
         data = np.zeros(self.result_dim, dtype=np.float64)
         if (
             self._request_open
