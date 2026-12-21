@@ -305,6 +305,34 @@ class GoalDirector:
         """Исчерпаны ли попытки текущей цели (``attempts >= max_attempts``)."""
         return self._exhausted
 
+    def _attempt(
+        self,
+        goal: Goal | None,
+        reason: str,
+        observed_after: Mapping[str, float],
+        *,
+        achieved: bool,
+        deferred: bool = False,
+    ) -> GoalAttempt:
+        """Собрать ``GoalAttempt`` из текущего состояния директора (keyword-only).
+
+        Единая фабрика вместо позиционных конструкторов: новое поле
+        ``GoalAttempt`` добавляется здесь и не ломает вызовы.
+        """
+        return GoalAttempt(
+            goal=goal,
+            reason=reason,
+            trace=self._trace,
+            call_status=self._call_status,
+            observed_after=observed_after,
+            achieved=achieved,
+            attempts=self._attempts,
+            chain_goal=self._chain_goal,
+            launched_goal=self._launched_goal,
+            planned_first_action=self._planned_first_action,
+            deferred=deferred,
+        )
+
     def tick(self, tick: int) -> GoalAttempt:
         """Провести тик целевого контура (наблюдение → цель → исполнение).
 
@@ -336,17 +364,8 @@ class GoalDirector:
             goal = select_goal(self.outcomes, facts)
             if goal is None:
                 self._abandon()
-                return GoalAttempt(
-                    None,
-                    "cancelled (no unsatisfied outcome)",
-                    self._trace,
-                    self._call_status,
-                    facts,
-                    True,
-                    self._attempts,
-                    self._chain_goal,
-                    self._launched_goal,
-                    self._planned_first_action,
+                return self._attempt(
+                    None, "cancelled (no unsatisfied outcome)", facts, achieved=True
                 )
             if goal != active:
                 self._begin_goal(goal)  # преемптит активное дерево
@@ -359,18 +378,7 @@ class GoalDirector:
 
         if goal is None:
             self._abandon()
-            return GoalAttempt(
-                None,
-                "no unsatisfied outcome",
-                self._trace,
-                self._call_status,
-                facts,
-                True,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
-            )
+            return self._attempt(None, "no unsatisfied outcome", facts, achieved=True)
 
         if self._goal is None or goal != self._goal:
             self._begin_goal(goal)
@@ -381,32 +389,14 @@ class GoalDirector:
             self._cooldown = 0
 
         if self._exhausted:
-            return GoalAttempt(
-                goal,
-                f"attempts exhausted ({self._attempts})",
-                self._trace,
-                self._call_status,
-                facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
+            return self._attempt(
+                goal, f"attempts exhausted ({self._attempts})", facts, achieved=False
             )
 
         if self._cooldown > 0:
             self._cooldown -= 1
-            return GoalAttempt(
-                goal,
-                f"cooldown ({self._cooldown} left)",
-                self._trace,
-                self._call_status,
-                facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
+            return self._attempt(
+                goal, f"cooldown ({self._cooldown} left)", facts, achieved=False
             )
 
         return self._launch(goal, facts)
@@ -488,35 +478,13 @@ class GoalDirector:
             self._running = False
             self._tree = None
             self._finish_failed()
-            return GoalAttempt(
-                goal,
-                "unreachable (no action)",
-                self._trace,
-                self._call_status,
-                facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
-            )
+            return self._attempt(goal, "unreachable (no action)", facts, achieved=False)
         outcome = self.loop.tick_actuation(tree, facts)
         if outcome is None:
             self._running = False
             self._tree = None
             self._finish_failed()
-            return GoalAttempt(
-                goal,
-                "executor unavailable",
-                self._trace,
-                self._call_status,
-                facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
-            )
+            return self._attempt(goal, "executor unavailable", facts, achieved=False)
         self._call_status = outcome.status.value
         # Фактический запуск — только из события исполнителя, не из структуры.
         self._launched_goal = outcome.started_goal or ""
@@ -530,29 +498,11 @@ class GoalDirector:
             self._tree = None
             self._finish_failed()
             detail = f": {outcome.last_reason}" if outcome.last_reason else ""
-            return GoalAttempt(
-                goal,
-                f"not launched (no action started){detail}",
-                self._trace,
-                self._call_status,
-                facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
+            return self._attempt(
+                goal, f"not launched (no action started){detail}", facts, achieved=False
             )
-        return GoalAttempt(
-            goal,
-            f"launched via {self._launched_goal}",
-            self._trace,
-            self._call_status,
-            facts,
-            False,
-            self._attempts,
-            self._chain_goal,
-            self._launched_goal,
-            self._planned_first_action,
+        return self._attempt(
+            goal, f"launched via {self._launched_goal}", facts, achieved=False
         )
 
     def _achieve(
@@ -571,18 +521,7 @@ class GoalDirector:
         self._attempts = 0
         self._exhausted = False
         self._cooldown = 0
-        return GoalAttempt(
-            goal,
-            reason,
-            self._trace,
-            self._call_status,
-            facts,
-            True,
-            self._attempts,
-            self._chain_goal,
-            self._launched_goal,
-            self._planned_first_action,
-        )
+        return self._attempt(goal, reason, facts, achieved=True)
 
     def _advance(self, facts: Mapping[str, float]) -> GoalAttempt:
         """Продвинуть бегущее дерево на тик (deadline → преемпция).
@@ -592,69 +531,30 @@ class GoalDirector:
         """
         goal = self._goal
         if goal is None:  # недостижимо: _advance вызывается только с активной целью
-            return GoalAttempt(
-                None,
-                "no active goal",
-                self._trace,
-                self._call_status,
-                facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
-            )
+            return self._attempt(None, "no active goal", facts, achieved=False)
 
         self._elapsed += 1
         if self.deadline_ticks and self._elapsed > self.deadline_ticks:
             self._preempt(goal, facts)
             self._finish_failed()
-            return GoalAttempt(
+            return self._attempt(
                 goal,
                 f"deadline exceeded ({self.deadline_ticks})",
-                self._trace,
-                self._call_status,
                 facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
+                achieved=False,
             )
 
         tree = self._tree
         if tree is None:
             self._running = False
             self._finish_failed()
-            return GoalAttempt(
-                goal,
-                "no running tree",
-                self._trace,
-                self._call_status,
-                facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
-            )
+            return self._attempt(goal, "no running tree", facts, achieved=False)
         outcome = self.loop.tick_actuation(tree, facts)
         if outcome is None:
             self._running = False
             self._tree = None
             self._finish_failed()
-            return GoalAttempt(
-                goal,
-                "executor unavailable",
-                self._trace,
-                self._call_status,
-                facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
-            )
+            return self._attempt(goal, "executor unavailable", facts, achieved=False)
 
         self._call_status = outcome.status.value
         if outcome.started_goal:
@@ -662,18 +562,7 @@ class GoalDirector:
             # лист — трасса запуска отражает последний реальный запуск.
             self._launched_goal = outcome.started_goal
         if outcome.status is NodeStatus.RUNNING:
-            return GoalAttempt(
-                goal,
-                "running",
-                self._trace,
-                self._call_status,
-                facts,
-                False,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
-            )
+            return self._attempt(goal, "running", facts, achieved=False)
 
         # Терминальный статус → новое наблюдение и проверка успеха цели.
         self._running = False
@@ -683,36 +572,14 @@ class GoalDirector:
             self._attempts = 0
             self._exhausted = False
             self._cooldown = 0
-            return GoalAttempt(
-                goal,
-                "goal achieved",
-                self._trace,
-                self._call_status,
-                after,
-                True,
-                self._attempts,
-                self._chain_goal,
-                self._launched_goal,
-                self._planned_first_action,
-            )
+            return self._attempt(goal, "goal achieved", after, achieved=True)
         if outcome.last_deferred:
             # Временный отказ gate по ThrottlePlan (ADR-0017): «отложить»,
             # попытка не сгорает, запрос остаётся открытым.
             return self._defer(goal, after)
         self._finish_failed()
         detail = f": {outcome.last_reason}" if outcome.last_reason else ""
-        return GoalAttempt(
-            goal,
-            f"goal not reached{detail}",
-            self._trace,
-            self._call_status,
-            after,
-            False,
-            self._attempts,
-            self._chain_goal,
-            self._launched_goal,
-            self._planned_first_action,
-        )
+        return self._attempt(goal, f"goal not reached{detail}", after, achieved=False)
 
     def _defer(self, goal: Goal, facts: Mapping[str, float]) -> GoalAttempt:
         """Отложить попытку: временный отказ gate по ``ThrottlePlan`` (ADR-0017).
@@ -724,18 +591,8 @@ class GoalDirector:
         self._running = False
         self._tree = None
         self._cooldown = self.cooldown_ticks
-        return GoalAttempt(
-            goal=goal,
-            reason="deferred (throttle)",
-            trace=self._trace,
-            call_status=self._call_status,
-            observed_after=facts,
-            achieved=False,
-            attempts=self._attempts,
-            chain_goal=self._chain_goal,
-            launched_goal=self._launched_goal,
-            planned_first_action=self._planned_first_action,
-            deferred=True,
+        return self._attempt(
+            goal, "deferred (throttle)", facts, achieved=False, deferred=True
         )
 
     def _finish_failed(self) -> None:

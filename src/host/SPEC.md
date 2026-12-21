@@ -471,6 +471,10 @@ class GoalDirector:
     def tick(self, tick: int) -> GoalAttempt: ...
 ```
 
+`GoalAttempt` собирается только через фабрику `GoalDirector._attempt(goal, reason,
+observed_after, *, achieved, deferred=False)` (keyword-only для остальных полей):
+новое поле не ломает вызовы, позиционные конструкторы не используются.
+
 ### Правила (S8 проход 2)
 
 - **Жизненный цикл (§7 SPEC):** одно действие в полёте; пока дерево `RUNNING`,
