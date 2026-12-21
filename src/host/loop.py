@@ -590,8 +590,14 @@ class HostLoop:
         episode_stored: bool,
         throttle: ThrottlePlan,
         homeostasis: HomeostasisState | None,
+        event_kind: str = "tick",
     ) -> None:
-        """Записать событие телеметрии (тик или ``log_state``)."""
+        """Записать событие телеметрии (тик или ``log_state``).
+
+        ``event_kind`` отличает строку тика (``tick``) от снимка фактов вне
+        тика (``state``): анализ по строкам (отпечатки/метрики) берёт только
+        ``tick``, чтобы не удваивать ответные тики.
+        """
         self.logger.log(
             free_energy=outcome.result.f,
             valence=outcome.result.valence,
@@ -641,6 +647,7 @@ class HostLoop:
             channel_contrib=",".join(
                 f"{tag}:{value:.4f}" for tag, value in outcome.channel_contrib
             ),
+            event_kind=event_kind,
             **self._s9_fields(),
         )
 
@@ -664,6 +671,7 @@ class HostLoop:
             episode_stored=self._last_episode_stored,
             throttle=self.last_throttle,
             homeostasis=self.last_homeostasis,
+            event_kind="state",
         )
 
     def mark_spoke(self) -> None:

@@ -121,6 +121,7 @@ class TelemetryLogger:
         request_dropped: bool = False,
         tool_result_len: int = 0,
         state_channel: bool = False,
+        event_kind: str = "tick",
     ) -> None:
         """Записать событие в лог.
 
@@ -189,6 +190,7 @@ class TelemetryLogger:
             request_dropped: Запрос закрыт новым ходом (S9).
             tool_result_len: Длина текста результата инструмента (S9).
             state_channel: Признак режима A-мин (S9).
+            event_kind: Вид события: "tick" (тик) или "state" (снимок вне тика).
         """
         event = TelemetryEvent(
             timestamp=time.time(),
@@ -255,6 +257,7 @@ class TelemetryLogger:
             request_dropped=request_dropped,
             tool_result_len=tool_result_len,
             state_channel=state_channel,
+            event_kind=event_kind,
         )
         try:
             self.writer.write(event)

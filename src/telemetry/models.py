@@ -80,6 +80,10 @@ class TelemetryEvent:
         request_dropped: Запрос закрыт новым ходом — S9.
         tool_result_len: Длина текста результата инструмента — S9.
         state_channel: Признак режима A-мин (канал состояния) — S9.
+        event_kind: Вид события: "tick" (тик хоста) или "state" (снимок фактов
+            вне тика, ``HostLoop.log_state``). Анализ по строкам (отпечатки,
+            метрики) учитывает только "tick"; дефолт "tick" — совместимость
+            со старыми журналами.
     """
 
     timestamp: float
@@ -147,3 +151,4 @@ class TelemetryEvent:
     request_dropped: bool = False
     tool_result_len: int = 0
     state_channel: bool = False
+    event_kind: str = "tick"

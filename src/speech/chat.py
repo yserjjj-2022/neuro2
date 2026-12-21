@@ -446,6 +446,8 @@ class ChatSession:
             and self.loop.consume_goal_deferred()
         ):
             env.mark_deferred(notice=True)
+            # «Нет действия без следа»: deferred/deferred_notice в журнале.
+            self.loop.log_state()
             self.loop.mark_spoke()
             self.history.add_assistant(_OVERLOAD_NOTICE)
             self.output_fn(_OVERLOAD_NOTICE)

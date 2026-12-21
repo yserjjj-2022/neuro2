@@ -667,3 +667,21 @@ class TestTelemetryFields:
             loop.close()
         assert env.request_dropped is True
         assert any(e["request_dropped"] is True for e in _events(tmp_path))
+
+    def test_event_kind_and_fingerprint_ignore_state(self, tmp_path: Path) -> None:
+        """event_kind: тик vs снимок; отпечаток считает только tick."""
+        from src.host.fingerprint import behavioral_fingerprint
+
+        session, _env, _llm, loop, _out = _build(tmp_path)
+        try:
+            session._handle_turn("Который час?")
+        finally:
+            loop.close()
+        events = _events(tmp_path)
+        kinds = [e.get("event_kind") for e in events]
+        assert "tick" in kinds
+        assert "state" in kinds
+        ticks = [e for e in events if e.get("event_kind") == "tick"]
+        state = [e for e in events if e.get("event_kind") == "state"]
+        assert state[-1]["request_closed"] is True
+        assert behavioral_fingerprint(events) == behavioral_fingerprint(ticks)

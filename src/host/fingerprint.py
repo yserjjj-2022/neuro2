@@ -136,6 +136,11 @@ def behavioral_fingerprint(
 ) -> BehavioralFingerprint:
     """Собрать отпечаток из телеметрии (чистая функция).
 
+    В расчёт идут только строки-тики (``event_kind == "tick"`` или поле
+    отсутствует — совместимость со старыми журналами). Снимки фактов вне
+    тика (``event_kind == "state"``, S9 ``HostLoop.log_state``) не являются
+    тиками и в метрики не входят.
+
     Args:
         events: Строки телеметрии (JSONL-объекты) в порядке тиков.
 
@@ -143,8 +148,10 @@ def behavioral_fingerprint(
         BehavioralFingerprint.
 
     Raises:
-        ValueError: Если ``events`` пуст или в строке нет обязательных полей.
+        ValueError: Если ``events`` пуст (или не содержит ни одной строки-тика)
+            или в строке нет обязательных полей.
     """
+    events = [event for event in events if event.get("event_kind", "tick") == "tick"]
     if not events:
         raise ValueError("events must not be empty")
     for event in events:

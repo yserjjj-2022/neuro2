@@ -95,6 +95,24 @@ class TestBehavioralFingerprint:
         for name in ("talk_rate", "throttle_rate", "explore_rate", "active_fraction"):
             assert 0.0 <= fp.metric(name) <= 1.0
 
+    def test_state_rows_ignored(self) -> None:
+        """Снимки вне тика (event_kind="state") не входят в отпечаток."""
+        tick = _row(1.0, spoke=True)
+        tick["event_kind"] = "tick"
+        state = _row(99.0, spoke=True, throttle=True)
+        state["event_kind"] = "state"
+        fp = behavioral_fingerprint([tick, state])
+        assert fp.f_profile.mean == pytest.approx(1.0)
+        assert fp.f_profile.max == pytest.approx(1.0)
+        assert fp.talk_rate == pytest.approx(1.0)
+        assert fp.throttle_rate == pytest.approx(0.0)
+
+    def test_only_state_rows_rejected(self) -> None:
+        state = _row(1.0)
+        state["event_kind"] = "state"
+        with pytest.raises(ValueError):
+            behavioral_fingerprint([state])
+
 
 class TestFingerprintDistance:
     """Нормированное расстояние между отпечатками."""

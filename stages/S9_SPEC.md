@@ -451,9 +451,14 @@ replay событие `submit_result` (текст/вектор/тик) пише�
      кладёт вектор в сегмент; на следующем тике `u(t)` включает его →
      `result_in_bus=1`; `GoalDirector` фиксирует достижение.
 4. **Озвучивание (Shell):** если `ResultCarrier` содержит текст —
-   `SpeechController.respond(..., tool_result=text)` (вторая LLM; gate речи и
-   policy — как в S4); успех → `env.mark_reply_spoken()` →
-   `request_closed=1`; вывод ответа.
+   `SpeechController.respond(..., tool_result=text)` (вторая LLM; gate речи —
+   как в S4). **Policy S4 в S9-ходах не участвует:** ветки «действовать»,
+   «уточнить» и озвучивание отложенного результата (`pump()`) вызывают
+   `SpeechController.respond` напрямую, без `_decide_goal`/`select_action`;
+   хост не может решить промолчать по policy. В срезе 1 ходы S9 обходят
+   policy S4; управление через policy — после пилота. Успех →
+   `env.mark_reply_spoken()` → `request_closed=1` (фиксируется в журнале
+   сразу, `event_kind="state"`); вывод ответа.
 5. **Если результата нет:** не выдумывать время; при deferred — короткий
    детерминированный шаблон (без LLM) и жизненный цикл §8.1; телеметрия
    фиксирует причину.
@@ -562,11 +567,23 @@ annotations, trusted=True)` → **`reversible=True`**; аффорданс
   ходом;
 - `tool_result_len` (длина текста; сам текст — в отдельном логе результата,
   если нужен для replay/метрики (в));
-- `state_channel` — признак режима A-мин.
+- `state_channel` — признак режима A-мин;
+- `event_kind` — вид события: `"tick"` (строка тика, `HostLoop.step_once`) или
+  `"state"` (снимок фактов вне тика, `HostLoop.log_state`). Дефолт `"tick"`
+  (совместимость со старыми журналами). Анализ по строкам (отпечатки,
+  `behavioral_fingerprint`, `--behavioral-json`, метрики среза G1) берёт
+  только `"tick"`, чтобы снимки `state` не удваивали ответные тики.
+
+`interp_*` — выход последнего разбора хода; на тиках `pump()` (повтор
+отложенного запроса без нового ввода) они остаются значениями прошлого хода.
+Это ожидаемо: интерпретатор на `pump()` не вызывается.
 
 Трассируемость: от `interp_*` → выбранной цели (`selected_goal`) →
 `actuation_goal` → `actuation_status` → `goal_achieved` → `request_closed`.
 При отказе gate — `deferred` и причина в `goal_reason`/`actuation` reason.
+`request_closed=1` и `deferred_notice=1` попадают в журнал строкой
+`event_kind="state"` сразу после озвучивания/шаблона (до следующего хода,
+который сбрасывает запрос).
 
 ---
 
