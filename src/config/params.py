@@ -530,6 +530,56 @@ class OptionDeclaration:
 
 
 @dataclass(frozen=True)
+class InterpConfig:
+    """Параметры интерпретатора входа (S9, срез 1).
+
+    Attributes:
+        enabled: Включать ли интерпретатор входа. False → контур S1–S8
+            идентичен (обратимость).
+        window_turns: Сколько последних реплик подавать интерпретатору (1–2).
+        min_confidence: Порог уверенности для решения «действовать» (0..1).
+        result_dim: Размерность вектора результата инструмента в шине.
+        result_hold_ticks: Сколько тиков вектор результата держится в ``u(t)``.
+        request_ttl_ticks: Срок жизни отложенного запроса, тики (калибровка
+            после пилота; под throttle ``dt_scale`` растягивается по реальному
+            времени).
+        state_channel: Канал состояния A-мин (``ThrottlePlan`` → gate). False →
+            канал выключен, поведение S1–S8 идентично.
+    """
+
+    enabled: bool = False
+    window_turns: int = 2
+    min_confidence: float = 0.5
+    result_dim: int = 4
+    result_hold_ticks: int = 1
+    request_ttl_ticks: int = 20
+    state_channel: bool = False
+
+    def __post_init__(self) -> None:
+        """Валидация: положительные размеры, порог в [0, 1].
+
+        Raises:
+            ValueError: Если параметр вне допустимого диапазона.
+        """
+        if self.window_turns < 1:
+            raise ValueError(f"window_turns must be >= 1, got {self.window_turns}")
+        if not 0.0 <= self.min_confidence <= 1.0:
+            raise ValueError(
+                f"min_confidence must be in [0, 1], got {self.min_confidence}"
+            )
+        if self.result_dim < 1:
+            raise ValueError(f"result_dim must be >= 1, got {self.result_dim}")
+        if self.result_hold_ticks < 0:
+            raise ValueError(
+                f"result_hold_ticks must be >= 0, got {self.result_hold_ticks}"
+            )
+        if self.request_ttl_ticks < 1:
+            raise ValueError(
+                f"request_ttl_ticks must be >= 1, got {self.request_ttl_ticks}"
+            )
+
+
+@dataclass(frozen=True)
 class HostConfig:
     """Полная конфигурация host loop.
 
@@ -563,6 +613,7 @@ class HostConfig:
         autonomy: Параметры автономии (S6).
         actuation: Параметры секвенирования актуаций (S8).
         goal: Параметры целевого контура (S8, проход 2).
+        interp: Параметры интерпретатора входа (S9, срез 1).
         option_declarations: Семантика опций (effect/guard) по устойчивому ID
             (S8, проход 2).
         channel_ranks: Важность каналов шины (``rank₀``, tag → вес > 0).
@@ -604,6 +655,7 @@ class HostConfig:
     autonomy: AutonomyConfig = field(default_factory=AutonomyConfig)
     actuation: ActuationConfig = field(default_factory=ActuationConfig)
     goal: GoalConfig = field(default_factory=GoalConfig)
+    interp: InterpConfig = field(default_factory=InterpConfig)
     option_declarations: tuple[OptionDeclaration, ...] = ()
     channel_ranks: tuple[tuple[str, float], ...] = ()
 

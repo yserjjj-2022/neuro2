@@ -1,0 +1,117 @@
+# SPEC.md — src/interp
+
+## Назначение
+
+Интерпретатор входа (S9, срез 1; `stages/S9_SPEC.md` §3): **сенсор смысла**
+(ADR-0016), а не центр рассуждения. Переводит последние 1–2 реплики текста в
+**закрытую схему** (тип акта, семантический нужный результат, слоты,
+уверенность). Решение (цель, план, инструмент) — за хостом.
+
+## Вход
+
+- Только последние `window_turns` реплик **текстом** (`InterpConfig.window_turns`,
+  дефолт 2).
+- **Состояние хоста входом не является:** F, valence, γ, активная
+  специализация/аттрактор, цель, память, модель партнёра — не подаются.
+  История диалога — вход, состояние — нет.
+
+## Выход — закрытая схема
+
+```json
+{
+  "act": "request | statement | correction | cancel | other",
+  "result": "time_now | null",
+  "slots": [{"role": "time_phrase", "span": "который час"}],
+  "confidence": 0.0
+}
+```
+
+- `act` — тип речевого акта (`ActKind`).
+- `result` — семантический нужный результат (`ResultKind`; в срезе 1 —
+  только `time_now`), **не** имя инструмента и не действие.
+- `slots` — фрагменты входа с ролями (`Slot(role, span)`); `span` — подстрока
+  входа (проверка без учёта регистра).
+- `confidence` ∈ [0, 1].
+- Схема закрыта (`additionalProperties: false` на всех уровнях); полей
+  `tool`/`action`/`function`/`name` нет (`FORBIDDEN_KEYS`).
+- Валидация: неизвестный `act`/`result`, `confidence` вне [0, 1], `span` не
+  подстрока входа, лишние/недостающие ключи → `InterpError` → безопасный
+  дефолт (`SAFE_DEFAULT`: `act=other`, `result=None`, `confidence=0.0`).
+
+## Публичный интерфейс
+
+### Core (`models.py`, `schema.py`, `prompt.py`)
+
+```python
+class ActKind(str, Enum): REQUEST, STATEMENT, CORRECTION, CANCEL, OTHER
+class ResultKind(str, Enum): TIME_NOW = "time_now"
+
+@dataclass(frozen=True)
+class Slot: role: str; span: str
+
+@dataclass(frozen=True)
+class InputInterpretation:
+    act: ActKind
+    result: ResultKind | None
+    slots: tuple[Slot, ...]
+    confidence: float
+
+SAFE_DEFAULT: InputInterpretation
+
+INTERPRETATION_JSON_SCHEMA: dict[str, Any]
+FORBIDDEN_KEYS: frozenset[str]
+
+def parse_interpretation(raw: str | Mapping[str, Any], *, input_text: str = "")
+    -> InputInterpretation: ...
+def to_json_dict(interpretation: InputInterpretation) -> dict[str, Any]: ...
+
+def build_interp_messages(turns: Sequence[str], *, window_turns: int = 2)
+    -> list[dict[str, str]]: ...
+```
+
+### Shell (`interpreter.py`)
+
+```python
+@runtime_checkable
+class InterpLlmClient(Protocol):
+    def reply(self, messages: list[dict[str, Any]], max_tokens: int = 256) -> str: ...
+
+
+@dataclass(frozen=True)
+class FakeInterpLlmClient:  # детерминированный payload для тестов/CI
+    payload: str
+
+
+class InputInterpreter:
+    def __init__(
+        self,
+        llm: InterpLlmClient,
+        *,
+        window_turns: int = 2,
+        min_confidence: float = 0.5,
+        max_tokens: int = 128,
+    ) -> None: ...
+    def interpret(self, turns: Sequence[str]) -> InputInterpretation: ...
+```
+
+- `interpret` не бросает наружу: ошибка LLM/валидации → `SAFE_DEFAULT`
+  (логируется warning).
+- `interp` **не импортирует `src.speech`** (свой Protocol); адаптер к
+  реальному LLM — в Shell среза 2.
+- `min_confidence` хранится для решения хоста (срез 2); интерпретатор не
+  решает и не планирует.
+
+## Инварианты
+
+1. **FC/IS:** `models`/`schema`/`prompt` — чистые; `interpreter` — Shell (DI).
+2. **Состояние не вход:** в промпте нет F/valence/γ/задачи/цели/памяти/партнёра.
+3. **Нет имён инструментов/действий:** схема закрыта, тест 100% на корпусе.
+4. **LLM — не планировщик:** интерпретатор не называет инструмент.
+5. **Обратимость:** флаг `InterpConfig.enabled=False` по умолчанию.
+6. **Детерминизм:** промпт и fake детерминированы.
+
+## Ссылки
+
+- `stages/S9_SPEC.md` §3, §9, §11; `stages/S9_PLAN.md` срез 1
+- ADR-0016 (интерпретатор — сенсор смысла), ADR-0007 (LLM — актюатор)
+- `src/config/SPEC.md` (`InterpConfig`)
