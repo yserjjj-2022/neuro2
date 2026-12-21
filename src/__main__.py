@@ -19,7 +19,9 @@ from dotenv import load_dotenv
 from src.config import (
     ActuationConfig,
     AutonomyConfig,
+    GoalConfig,
     HostConfig,
+    InterpConfig,
     MemoryConfig,
     PolicyConfig,
     SocialConfig,
@@ -27,8 +29,12 @@ from src.config import (
     load_preset,
 )
 from src.host.loop import HostLoop, build_host_loop
+from src.host.request_environment import RequestEnvironment
 from src.integrations import load_integrations
 from src.integrations.runtime import connect_probe_transport
+from src.interp import InputInterpreter
+from src.interp.time_goal import time_declarations, time_outcomes
+from src.mcp.probe import Affordance, ProbeObservation
 from src.speech import (
     ChatSession,
     ConversationHistory,
@@ -36,6 +42,7 @@ from src.speech import (
     build_llm_client,
     llm_settings_from_env,
 )
+from src.speech.llm import FakeLlmClient
 from src.tm import JointAgency, PartnerModel, VigilanceGate
 
 if TYPE_CHECKING:
@@ -199,6 +206,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=3,
         help="Горизонт генератора цепочек актуаций (S8). По умолчанию 3.",
+    )
+    parser.add_argument(
+        "--interp",
+        action="store_true",
+        help="Включить S9 (срез 2): интерпретатор входа, боевая среда запроса, "
+        "цель time_result и вызов get_current_time. Требует --chat.",
     )
     parser.add_argument(
         "--consolidate",
@@ -533,7 +546,63 @@ def _run_diagnose(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_chat(loop: HostLoop, args: argparse.Namespace, social: SocialConfig) -> int:
+def _fake_time_probe(affordance: Affordance) -> ProbeObservation:
+    """Детерминированный fake-транспорт S9: «12:00» + вектор (CLI-демо)."""
+    del affordance
+    return ProbeObservation(data=(0.0, 0.0, 0.0, 1.0), text="12:00")
+
+
+class _HeuristicInterpLlm:
+    """Fake-LLM интерпретатора для CLI-демо (без сети).
+
+    Если в окне реплик есть запрос времени («час», «врем», «time») — отдаёт
+    закрытую схему ``request/time_now``; иначе — ``other``.
+    """
+
+    def reply(self, messages: list[dict[str, object]], max_tokens: int = 256) -> str:
+        del max_tokens
+        user = str(messages[-1]["content"]) if messages else ""
+        low = user.lower()
+        if any(word in low for word in ("час", "врем", "time")):
+            return json.dumps(
+                {
+                    "act": "request",
+                    "result": "time_now",
+                    "slots": [{"role": "query", "span": "час"}],
+                    "confidence": 0.9,
+                },
+                ensure_ascii=False,
+            )
+        return '{"act": "other", "result": null, "slots": [], "confidence": 0.0}'
+
+
+class _S9FakeSpeechLlm:
+    """Fake-LLM речи для CLI-демо: озвучивает результат инструмента.
+
+    Обёртка над ``FakeLlmClient``: если в system-промпте есть блок
+    «Результат инструмента», возвращает его текст; иначе — обычный шаблон.
+    """
+
+    def __init__(self, base: FakeLlmClient) -> None:
+        self.base = base
+
+    def reply(self, messages: list[dict[str, object]], max_tokens: int = 256) -> str:
+        system = str(messages[0]["content"]) if messages else ""
+        marker = "Результат инструмента"
+        if marker in system:
+            tail = system.split(marker, 1)[1]
+            result = tail.split("\n", 1)[1].strip() if "\n" in tail else ""
+            if result:
+                return f"Сейчас {result}."
+        return self.base.reply(messages, max_tokens=max_tokens)  # type: ignore[arg-type]
+
+
+def _run_chat(
+    loop: HostLoop,
+    args: argparse.Namespace,
+    social: SocialConfig,
+    environment: RequestEnvironment | None = None,
+) -> int:
     """Запустить диалоговый стенд (S3/S5).
 
     Args:
@@ -552,8 +621,16 @@ def _run_chat(loop: HostLoop, args: argparse.Namespace, social: SocialConfig) ->
         base_url=str(settings["base_url"]),
         reasoning=args.reasoning,
     )
+    interpreter: InputInterpreter | None = None
+    speech_llm = llm
+    if getattr(args, "interp", False):
+        if isinstance(llm, FakeLlmClient):
+            interpreter = InputInterpreter(_HeuristicInterpLlm())
+            speech_llm = _S9FakeSpeechLlm(llm)
+        else:
+            interpreter = InputInterpreter(llm)
     controller = SpeechController(
-        llm=llm,
+        llm=speech_llm,
         memory=loop.memory.store if loop.memory is not None else None,
         embedder=loop.memory.embedder if loop.memory is not None else None,
         f_threshold=args.f_threshold,
@@ -588,6 +665,8 @@ def _run_chat(loop: HostLoop, args: argparse.Namespace, social: SocialConfig) ->
         pause_tau_s=social.pause_tau_s,
         vigilance=vigilance,
         joint_agency=joint_agency,
+        interpreter=interpreter,
+        environment=environment,
     )
     logger.info(
         "Chat session started (llm=%s, model=%s). /quit to exit.", args.llm, model
@@ -598,6 +677,23 @@ def _run_chat(loop: HostLoop, args: argparse.Namespace, social: SocialConfig) ->
         loop.close()
     logger.info("Chat session ended: %d turns", turns)
     return 0
+
+
+def _with_interp(config: HostConfig, enabled: bool) -> HostConfig:
+    """Применить S9-сборку среза 2 к конфигу (``--interp``).
+
+    Включает интерпретатор входа, целевую среду и цель ``time_result`` с
+    декларацией ``tool:get_current_time``. При ``enabled=False`` конфиг не
+    меняется (поведение S1–S8 идентично).
+    """
+    if not enabled:
+        return config
+    return replace(
+        config,
+        interp=InterpConfig(enabled=True),
+        goal=GoalConfig(enabled=True, outcomes=time_outcomes()),
+        option_declarations=time_declarations(),
+    )
 
 
 def _build_config(
@@ -628,7 +724,7 @@ def _build_config(
         actuation = ActuationConfig()
     if args.preset is not None:
         config = load_preset(args.preset, override=args.preset_file)
-        return replace(
+        config = replace(
             config,
             dt=args.dt,
             max_ticks=args.ticks,
@@ -654,7 +750,8 @@ def _build_config(
                 max_depth=actuation.max_depth,
             ),
         )
-    return HostConfig(
+        return _with_interp(config, getattr(args, "interp", False))
+    config = HostConfig(
         dt=args.dt,
         max_ticks=args.ticks,
         k=args.k,
@@ -680,6 +777,7 @@ def _build_config(
         autonomy=autonomy,
         actuation=actuation,
     )
+    return _with_interp(config, getattr(args, "interp", False))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -705,12 +803,13 @@ def main(argv: list[str] | None = None) -> int:
         return _run_diagnose(args)
     social = SocialConfig(enabled=not args.no_social)
     autonomy = AutonomyConfig(
-        enabled=not args.no_autonomy,
+        enabled=not args.no_autonomy or args.interp,
         consolidate_every_ticks=args.night_every,
         consolidate_min_episodes=args.night_min_episodes,
     )
     actuation = ActuationConfig(
-        enabled=args.actuation, max_depth=args.actuation_max_depth
+        enabled=args.actuation or args.interp,
+        max_depth=args.actuation_max_depth,
     )
 
     # Реестр интеграций (ADR-0011): каталог + реальные MCP-клиенты. Без флага
@@ -726,11 +825,39 @@ def main(argv: list[str] | None = None) -> int:
             # Аффордансы — по фактическим тулам подключённых серверов.
             probe_affordances = probe_fn.affordances()
 
+    # S9 (срез 2): боевая среда запроса + транспорт зондирования с записью
+    # результата (текст → ResultCarrier, вектор → сегмент tool_result).
+    environment: RequestEnvironment | None = None
+    if args.interp:
+        interp_cfg = InterpConfig()
+        environment = RequestEnvironment(
+            result_dim=interp_cfg.result_dim,
+            result_hold_ticks=interp_cfg.result_hold_ticks,
+        )
+        base_probe = probe_fn if probe_fn is not None else _fake_time_probe
+        probe_fn = environment.probe_fn(base_probe)  # type: ignore[assignment]
+        if probe_affordances is None:
+            # Fake-режим: аффорданс get_current_time в окне опций.
+            from src.mcp.models import SignalCategory
+            from src.mcp.probe import AffordanceMap
+
+            probe_affordances = AffordanceMap(
+                (
+                    Affordance(
+                        "get_current_time",
+                        SignalCategory.EXTEROCEPTIVE,
+                        True,
+                        interp_cfg.result_dim,
+                    ),
+                )
+            )
+
     loop: HostLoop = build_host_loop(
         _build_config(args, social, autonomy, actuation),
         integrations=integrations,
         probe_fn=probe_fn,
         affordances=probe_affordances,
+        environment=environment,
     )
 
     if args.consolidate:
@@ -740,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.chat:
-        return _run_chat(loop, args, social)
+        return _run_chat(loop, args, social, environment=environment)
 
     stopping = {"flag": False}
 

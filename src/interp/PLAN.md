@@ -34,3 +34,41 @@
 Разбор «Который час?» в изоляции (fake LLM) →
 `InputInterpretation(act=request, result=time_now, ...)`; тест «без имён
 инструментов/действий» зелёный; вход — только 1–2 реплики текста.
+
+---
+
+# Срез 2 — счастливый путь (в части `src/interp`)
+
+- [x] T4.0 Проверка `reversible` для `get_current_time`: `ToolInfo.annotations`
+      (`src/mcp/client.py`), `classify_reversible(annotations,
+      trusted=Provenance.OFFICIAL)` в `connect_probe_transport`
+      (`src/integrations/runtime.py`), `ToolRoute.reversible` →
+      `Affordance.reversible`; тесты на fake `tools/list` (OFFICIAL /
+      COMMUNITY / без аннотаций) и opt-in на реальном `mcp-server-time`.
+- [x] T2.0 Переносчик результата: `ProbeObservation`, `ProbeResult.text` /
+      `denied` / `denied_reason`, `ProbeFn` → `ProbeObservation | tuple`,
+      `ProbeTransport` возвращает текст + вектор, `ToolEffector` заполняет
+      `ActuationResult.text`/`deferred`, `ResultCarrier`,
+      `IntentFrame.tool_result` + блок «Результат инструмента»,
+      `SpeechController.respond(tool_result=...)`.
+- [x] T3.1–T3.3 `RequestEnvironment` (без TTL): факты `request_open`,
+      `time_result`, `result_in_bus`, `reply_spoken`, `request_closed`;
+      `open_request`/`submit_result`/`mark_reply_spoken`/`reset`; провайдер
+      `tool_result` (`dim=result_dim`, `result_hold_ticks`); `time_result=1` в
+      простое; тесты (`src/tests/test_request_environment.py`,
+      `test_s9_slice.py`).
+- [x] T4.1–T4.4 `time_goal.py` (цель, декларация, `backward_chain`); тест
+      «простой не тратит попытки; `open_request()` → первая попытка»;
+      сегмент `tool_result` в `u(t)`; `result_in_bus=1` → `goal_achieved`.
+- [x] T6.1, T6.2, T6.5 (счастливый путь) `ChatSession`: интерпретатор →
+      «действовать» → `open_request` → тики → озвучивание с `tool_result` →
+      `mark_reply_spoken` → `request_closed=1`; без результата время не
+      выдумывается; `act=other` → обычный речевой путь S3/S4.
+- [x] T7.2 (часть) CLI `--interp`: `RequestEnvironment`, цель/декларация
+      `time`, fake LLM/probe (по умолчанию) или реальный MCP
+      (`--integrations configs/integrations.toml`).
+
+Не входит (срезы 3–4): A-мин (`state_channel`), `_defer`, TTL/`close_request`,
+шаблон «перегружен», ветка «уточнить», поля телеметрии S9.
+
+---

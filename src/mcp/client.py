@@ -19,12 +19,13 @@ import concurrent.futures
 import logging
 import threading
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Self
 
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from mcp import ClientSession, types
+from src.core.actuation.models import ToolAnnotations
 
 logger = logging.getLogger(__name__)
 
@@ -42,10 +43,37 @@ class ToolInfo:
     Attributes:
         name: Имя тула.
         description: Человекочитаемое описание ("" если нет).
+        annotations: Аннотации тула из ``tools/list`` (T4.0). Отсутствующие
+            подсказки получают консервативные дефолты ``ToolAnnotations``
+            (неаннотированный тул — не read-only и деструктивный).
     """
 
     name: str
     description: str = ""
+    annotations: ToolAnnotations = field(default_factory=ToolAnnotations)
+
+
+def _tool_annotations(tool: Any) -> ToolAnnotations:
+    """Извлечь ``ToolAnnotations`` из SDK-описания тула (консервативно).
+
+    SDK отдаёт ``None`` для необъявленных подсказок; подставляем дефолты
+    ``ToolAnnotations`` (``read_only_hint=False``, ``destructive_hint=True``,
+    ``idempotent_hint=False``, ``open_world_hint=True``).
+    """
+    raw = getattr(tool, "annotations", None)
+    if raw is None:
+        return ToolAnnotations()
+
+    def _flag(name: str, default: bool) -> bool:
+        value = getattr(raw, name, None)
+        return default if value is None else bool(value)
+
+    return ToolAnnotations(
+        read_only_hint=_flag("read_only_hint", False),
+        destructive_hint=_flag("destructive_hint", True),
+        idempotent_hint=_flag("idempotent_hint", False),
+        open_world_hint=_flag("open_world_hint", True),
+    )
 
 
 @dataclass(frozen=True)
@@ -108,9 +136,7 @@ class _Worker:
                         stack = AsyncExitStack()
                         session = None
                     params: StdioServerParameters = cmd[1]
-                    read, write = await stack.enter_async_context(
-                        stdio_client(params)
-                    )
+                    read, write = await stack.enter_async_context(stdio_client(params))
                     session = await stack.enter_async_context(
                         ClientSession(read, write)
                     )
@@ -219,7 +245,11 @@ class MCPClient:
         except Exception as exc:
             raise MCPClientError(f"list_tools failed: {exc}") from exc
         return tuple(
-            ToolInfo(name=t.name, description=t.description or "")
+            ToolInfo(
+                name=t.name,
+                description=t.description or "",
+                annotations=_tool_annotations(t),
+            )
             for t in result.tools
         )
 

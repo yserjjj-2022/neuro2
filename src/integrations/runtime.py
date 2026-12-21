@@ -13,15 +13,18 @@ import hashlib
 import logging
 import os
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 
+from src.core.actuation.compute import classify_reversible
 from src.integrations.models import (
     IntegrationKind,
+    Provenance,
     StdioTransport,
 )
 from src.integrations.registry import IntegrationRegistry
 from src.mcp.client import MCPClient, MCPClientError
 from src.mcp.models import SignalCategory
-from src.mcp.probe import Affordance, AffordanceMap
+from src.mcp.probe import Affordance, AffordanceMap, ProbeObservation
 
 logger = logging.getLogger(__name__)
 
@@ -54,56 +57,101 @@ def hash_text_to_vector(text: str, dim: int = DEFAULT_PROBE_DIM) -> tuple[float,
     return tuple(values)
 
 
+@dataclass(frozen=True)
+class ToolRoute:
+    """Маршрут аффорданс → вызов MCP-тула (Shell).
+
+    Attributes:
+        client: Подключённый MCP-клиент.
+        tool: Имя тула на сервере.
+        arguments: Аргументы вызова (из ``tool_args`` интеграции).
+        reversible: Обратимость действия по ``classify_reversible``
+            (доверенный источник + ``readOnlyHint`` без ``destructiveHint``);
+            ``False`` → зондирование требует ``ACT_IRREVERSIBLE`` и HITL.
+    """
+
+    client: MCPClient
+    tool: str
+    arguments: dict[str, str] = field(default_factory=dict)
+    reversible: bool = True
+
+
+RouteSpec = ToolRoute | tuple[MCPClient, str, dict[str, str]]
+
+
+def _as_route(route: RouteSpec) -> ToolRoute:
+    """Привести запись маршрута к ``ToolRoute`` (совместимость с 3-кортежем)."""
+    if isinstance(route, ToolRoute):
+        return route
+    client, tool, arguments = route
+    return ToolRoute(client=client, tool=tool, arguments=arguments)
+
+
 class ProbeTransport:
     """ProbeFn поверх реальных MCP-клиентов (Shell).
 
     Attributes:
-        routes: Отображение имя аффорданса → (клиент, имя тула).
+        routes: Отображение имя аффорданса → ``ToolRoute``.
         dim: Размерность возвращаемого вектора.
     """
 
     def __init__(
         self,
-        routes: Mapping[str, tuple[MCPClient, str, dict[str, str]]],
+        routes: Mapping[str, RouteSpec],
         *,
         dim: int = DEFAULT_PROBE_DIM,
     ) -> None:
-        self.routes = dict(routes)
+        self.routes: dict[str, ToolRoute] = {
+            name: _as_route(route) for name, route in routes.items()
+        }
         self.dim = dim
 
-    def __call__(self, affordance: Affordance) -> tuple[float, ...]:
-        """Вызвать тул и вернуть хеш его вывода (никогда не бросает наружу).
+    def __call__(self, affordance: Affordance) -> ProbeObservation:
+        """Вызвать тул и вернуть наблюдение (вектор + текст; не бросает).
 
         Args:
             affordance: Аффорданс для зондирования.
 
         Returns:
-            Вектор ``dim``; при отсутствии маршрута/сбое — пустой кортеж.
+            ``ProbeObservation``: вектор ``dim`` (хеш вывода) и текст вывода;
+            при отсутствии маршрута/сбое — пустое наблюдение.
         """
         route = self.routes.get(affordance.name)
         if route is None:
             logger.warning("no MCP route for affordance %r", affordance.name)
-            return ()
-        client, tool, arguments = route
+            return ProbeObservation()
         try:
-            result = client.call_tool(tool, arguments or None)
+            result = route.client.call_tool(route.tool, route.arguments or None)
         except MCPClientError as exc:
             logger.error("probe transport error: %s", exc)
-            return ()
+            return ProbeObservation()
         if not result.success:
-            return ()
-        return hash_text_to_vector(result.text, self.dim)
+            return ProbeObservation()
+        return ProbeObservation(
+            data=hash_text_to_vector(result.text, self.dim),
+            text=result.text,
+        )
 
     def affordances(self) -> AffordanceMap:
         """Карта аффордансов по фактическим тулам подключённых серверов.
 
+        Обратимость берётся из ``ToolRoute.reversible`` (``classify_reversible``
+        по аннотациям ``tools/list`` и доверию к источнику, T4.0): тул без
+        ``readOnlyHint`` или от недоверенного источника не получает
+        автономного обращения.
+
         Returns:
-            AffordanceMap с именами реальных тулов (обратимые, экстеро).
+            AffordanceMap с именами реальных тулов.
         """
         return AffordanceMap(
             tuple(
-                Affordance(name=name, category=SignalCategory.EXTEROCEPTIVE)
-                for name in self.routes
+                Affordance(
+                    name=name,
+                    category=SignalCategory.EXTEROCEPTIVE,
+                    reversible=route.reversible,
+                    dim=self.dim,
+                )
+                for name, route in self.routes.items()
             )
         )
 
@@ -125,7 +173,7 @@ def connect_probe_transport(
         ``(transport, clients)``: транспорт (None, если ни один сервер не
         подключился) и список открытых клиентов для последующего ``close()``.
     """
-    routes: dict[str, tuple[MCPClient, str, dict[str, str]]] = {}
+    routes: dict[str, RouteSpec] = {}
     clients: list[MCPClient] = []
     for spec in registry.enabled():
         if spec.kind is not IntegrationKind.TOOL or not isinstance(
@@ -149,11 +197,19 @@ def connect_probe_transport(
             client.close()
             continue
         clients.append(client)
+        # Доверенный источник (OFFICIAL) — обязательное условие автономного
+        # обращения; аннотации tools/list — второе (T4.0, ADR-0012 §4).
+        trusted = spec.provenance is Provenance.OFFICIAL
         for tool in tools:
             if tool.name in routes:
                 logger.warning("duplicate tool %r; keeping first", tool.name)
                 continue
-            routes[tool.name] = (client, tool.name, spec.args_for(tool.name))
+            routes[tool.name] = ToolRoute(
+                client=client,
+                tool=tool.name,
+                arguments=spec.args_for(tool.name),
+                reversible=classify_reversible(tool.annotations, trusted=trusted),
+            )
     if not routes:
         return None, tuple(clients)
     return ProbeTransport(routes), tuple(clients)
@@ -162,6 +218,7 @@ def connect_probe_transport(
 __all__ = [
     "DEFAULT_PROBE_DIM",
     "ProbeTransport",
+    "ToolRoute",
     "connect_probe_transport",
     "hash_text_to_vector",
 ]

@@ -50,9 +50,7 @@ class TestProbeEffector:
             (Affordance("act", SignalCategory.EXTEROCEPTIVE, reversible=False),)
         )
         effector = _effector(
-            granted=frozenset(
-                {Capability.READ, Capability.ACT_IRREVERSIBLE}
-            ),
+            granted=frozenset({Capability.READ, Capability.ACT_IRREVERSIBLE}),
             affordances=amap,
         )
         denied = effector.probe(ProbeRequest("act", "test"))
@@ -120,3 +118,66 @@ class TestLoopExplore:
         text = (tmp_path / "run.jsonl").read_text(encoding="utf-8")
         assert '"probe_affordance": "web_search"' in text
         assert '"probe_success": true' in text
+
+
+class TestProbeObservation:
+    """T2.0: текст наблюдения и структурная причина отказа (S9)."""
+
+    def test_text_passed_through(self) -> None:
+        from src.mcp.probe import ProbeObservation
+
+        def probe(affordance: Affordance) -> ProbeObservation:
+            return ProbeObservation(data=(1.0, 2.0), text="12:00")
+
+        effector = ProbeEffector(
+            affordances=AffordanceMap(
+                (Affordance("get_current_time", SignalCategory.EXTEROCEPTIVE),)
+            ),
+            gate=CapabilityGate(max_tier=CapabilityTier.T4),
+            probe_fn=probe,
+        )
+        result = effector.probe(ProbeRequest("get_current_time", "time"))
+        assert result.success is True
+        assert result.data == (1.0, 2.0)
+        assert result.text == "12:00"
+        assert result.denied is False
+        assert result.denied_reason is None
+
+    def test_gate_denial_carries_reason(self) -> None:
+        from src.host.gate import GateDenialReason
+
+        gate = CapabilityGate(max_tier=CapabilityTier.T4)
+        gate.revoke(Capability.ACT_REVERSIBLE, reason=GateDenialReason.THROTTLE_REVOKED)
+        effector = ProbeEffector(
+            affordances=AffordanceMap(
+                (Affordance("get_current_time", SignalCategory.EXTEROCEPTIVE),)
+            ),
+            gate=gate,
+        )
+        result = effector.probe(ProbeRequest("get_current_time", "time"))
+        assert result.success is False
+        assert result.denied is True
+        assert result.denied_reason is GateDenialReason.THROTTLE_REVOKED
+        assert result.text == ""
+
+    def test_service_error_is_not_gate_denial(self) -> None:
+        def probe(affordance: Affordance) -> tuple[float, ...]:
+            raise RuntimeError("boom")
+
+        effector = ProbeEffector(
+            affordances=AffordanceMap(
+                (Affordance("get_current_time", SignalCategory.EXTEROCEPTIVE),)
+            ),
+            gate=CapabilityGate(max_tier=CapabilityTier.T4),
+            probe_fn=probe,
+        )
+        result = effector.probe(ProbeRequest("get_current_time", "time"))
+        assert result.success is False
+        assert result.denied is False
+        assert result.denied_reason is None
+
+    def test_unknown_affordance_not_gate_denial(self) -> None:
+        effector = _effector()
+        result = effector.probe(ProbeRequest("nope", "test"))
+        assert result.denied is False
+        assert result.denied_reason is None

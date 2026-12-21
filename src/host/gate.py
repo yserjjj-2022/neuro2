@@ -32,6 +32,28 @@ class CapabilityTier(Enum):
     T4 = "bounded_irreversible"
 
 
+class GateDenialReason(Enum):
+    """Структурная причина отказа gate (S9, ADR-0017).
+
+    Строка ``reason`` остаётся для аудита, но решения («отложить» vs «провал
+    попытки») принимаются по этому коду, а не по разбору текста:
+
+    - ``NONE`` — отказа нет (действие разрешено);
+    - ``THROTTLE_REVOKED`` — право отозвано по ``ThrottlePlan.active``
+      (временный отказ: «отложить»);
+    - ``MISSING_CAPABILITY`` — право не выдано/отозвано без временной причины
+      (постоянный отказ: провал попытки);
+    - ``TIER_EXCEEDED`` — tier выше максимально разрешённого;
+    - ``HITL_REQUIRED`` — необратимое действие без HITL-токена.
+    """
+
+    NONE = "none"
+    THROTTLE_REVOKED = "throttle_revoked"
+    MISSING_CAPABILITY = "missing_capability"
+    TIER_EXCEEDED = "tier_exceeded"
+    HITL_REQUIRED = "hitl_required"
+
+
 class Capability(Enum):
     """Гранулярные права действия (S4-долг: развести чтение/речь/действие).
 
@@ -87,10 +109,12 @@ class GateDecision:
     Attributes:
         allowed: Разрешено ли действие.
         reason: Причина решения (для аудита).
+        denial: Структурная причина отказа (``NONE`` — разрешено).
     """
 
     allowed: bool
     reason: str
+    denial: GateDenialReason = GateDenialReason.NONE
 
 
 class CapabilityGate:
@@ -127,6 +151,9 @@ class CapabilityGate:
         self._granted: frozenset[Capability] = (
             frozenset(Capability) if granted is None else frozenset(granted)
         )
+        # Причины временных отзывов прав (THROTTLE_REVOKED и т.п.). Право,
+        # отсутствующее в granted без записи здесь, — MISSING_CAPABILITY.
+        self._revocation_reasons: dict[Capability, GateDenialReason] = {}
 
     @property
     def granted(self) -> frozenset[Capability]:
@@ -134,20 +161,33 @@ class CapabilityGate:
         return self._granted
 
     def grant(self, capability: Capability) -> None:
-        """Разрешить право.
+        """Разрешить право (причина временного отзыва сбрасывается).
 
         Args:
             capability: Право для выдачи.
         """
         self._granted = self._granted | {capability}
+        self._revocation_reasons.pop(capability, None)
 
-    def revoke(self, capability: Capability) -> None:
+    def revoke(
+        self,
+        capability: Capability,
+        *,
+        reason: GateDenialReason | None = None,
+    ) -> None:
         """Отозвать право (fail-safe: действие, требующее его, будет отклонено).
 
         Args:
             capability: Право для отзыва.
+            reason: Структурная причина отзыва; ``THROTTLE_REVOKED`` позволяет
+                отличить временный отказ (отложить) от постоянного. ``None`` —
+                постоянный отказ (``MISSING_CAPABILITY``).
         """
         self._granted = self._granted - {capability}
+        if reason is not None and reason is not GateDenialReason.NONE:
+            self._revocation_reasons[capability] = reason
+        else:
+            self._revocation_reasons.pop(capability, None)
 
     def request(self, req: ActionRequest) -> GateDecision:
         """Проверить запрос действия.
@@ -161,9 +201,16 @@ class CapabilityGate:
         missing = req.capabilities - self._granted
         if missing:
             names = ",".join(sorted(c.value for c in missing))
+            denial = GateDenialReason.MISSING_CAPABILITY
+            for cap in sorted(missing, key=lambda c: c.value):
+                recorded = self._revocation_reasons.get(cap)
+                if recorded is not None:
+                    denial = recorded
+                    break
             decision = GateDecision(
                 allowed=False,
                 reason=f"denied {req.name}: missing capabilities [{names}]",
+                denial=denial,
             )
         elif _TIER_RANK[req.tier] > _TIER_RANK[self.max_tier]:
             decision = GateDecision(
@@ -172,15 +219,19 @@ class CapabilityGate:
                     f"denied {req.name}: tier {req.tier.value} > "
                     f"max {self.max_tier.value}"
                 ),
+                denial=GateDenialReason.TIER_EXCEEDED,
             )
         elif not req.reversible and not req.hitl_token:
             decision = GateDecision(
                 allowed=False,
                 reason=f"denied {req.name}: irreversible without HITL token",
+                denial=GateDenialReason.HITL_REQUIRED,
             )
         else:
             decision = GateDecision(
-                allowed=True, reason=f"allowed {req.name} (tier {req.tier.value})"
+                allowed=True,
+                reason=f"allowed {req.name} (tier {req.tier.value})",
+                denial=GateDenialReason.NONE,
             )
 
         logger.debug("gate: %s | request=%s", decision.reason, req.name)

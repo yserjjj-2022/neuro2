@@ -117,8 +117,31 @@ class InputInterpreter:
 5. **Обратимость:** флаг `InterpConfig.enabled=False` по умолчанию.
 6. **Детерминизм:** промпт и fake детерминированы.
 
+## Срез 2: цель `time_result` и декларация опции (`time_goal.py`, Core)
+
+Чистые константы S9-сборки (не логика; `GoalDirector`/`HostLoop` S9-специфики
+не знают):
+
+```python
+TIME_RESULT = Fact("time_result", ...)     # цель-исход «запрос закрыт/запроса нет»
+REQUEST_OPEN = Fact("request_open", ...)   # guard опции
+
+def time_outcomes() -> tuple[PreferredOutcome, ...]:
+    # PreferredOutcome(TIME_RESULT, target=1.0)
+
+def time_declarations() -> tuple[OptionDeclaration, ...]:
+    # OptionDeclaration(option_id="tool:get_current_time",
+    #                   effect=Effect(TIME_RESULT, 1.0),
+    #                   guard=Guard(REQUEST_OPEN, 1.0))
+```
+
+Семантика `time_result`: `RequestEnvironment.observe()` отдаёт `1.0` в
+простое и после успешного `submit_result`; `open_request()` сбрасывает в `0.0`
+(`stages/S9_SPEC.md` §5.1). `backward_chain` по декларации даёт
+`Sequence(Condition(request_open), Action tool:get_current_time)`.
+
 ## Ссылки
 
-- `stages/S9_SPEC.md` §3, §9, §11; `stages/S9_PLAN.md` срез 1
+- `stages/S9_SPEC.md` §3, §5, §8.1, §9, §11; `stages/S9_PLAN.md` срезы 1–2
 - ADR-0016 (интерпретатор — сенсор смысла), ADR-0007 (LLM — актюатор)
 - `src/config/SPEC.md` (`InterpConfig`)

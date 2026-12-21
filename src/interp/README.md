@@ -21,3 +21,14 @@ result = interp.interpret(["Который час?"])
 ```
 
 Подробности — `SPEC.md`, `PLAN.md`, `stages/S9_SPEC.md` §3.
+
+## Срез 2: цель и декларация `time` (`time_goal.py`)
+
+Чистые константы S9-сборки (не логика): `TIME_RESULT`, `REQUEST_OPEN`,
+`time_outcomes()` → `PreferredOutcome(time_result, target=1.0)`,
+`time_declarations()` → `OptionDeclaration(tool:get_current_time,
+effect=Effect(time_result, 1.0), guard=Guard(request_open, 1.0))`.
+
+```python
+from src.interp.time_goal import time_declarations, time_outcomes
+```

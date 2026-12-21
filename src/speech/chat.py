@@ -24,6 +24,14 @@ from src.host.gate import (
     CapabilityTier,
 )
 from src.host.loop import HostLoop
+from src.host.request_environment import RequestEnvironment
+from src.interp import (
+    ActKind,
+    InputInterpretation,
+    InputInterpreter,
+    ResultKind,
+    operator_window,
+)
 from src.speech.controller import SpeechController, SpeechDecision
 from src.speech.history import ConversationHistory
 from src.speech.intent import (
@@ -72,6 +80,8 @@ class ChatSession:
         clock: Callable[[], float] = time.monotonic,
         vigilance: VigilanceGate | None = None,
         joint_agency: JointAgency | None = None,
+        interpreter: InputInterpreter | None = None,
+        environment: RequestEnvironment | None = None,
     ) -> None:
         if ticks_per_turn < 1:
             raise ValueError(f"ticks_per_turn must be >= 1, got {ticks_per_turn}")
@@ -89,6 +99,10 @@ class ChatSession:
         self.clock = clock
         self.vigilance = vigilance
         self.joint_agency = joint_agency
+        # S9 (срез 2): интерпретатор входа и боевая среда запроса. Оба None →
+        # поведение S1–S8 идентично.
+        self.interpreter = interpreter
+        self.environment = environment
         self._tick = 0
         self._last_message = ""
         self._last_turn_at: float | None = None
@@ -133,9 +147,18 @@ class ChatSession:
 
         # Тайминг диалога (S5): нормированная пауза с прошлой реплики.
         now = self.clock()
-        pause_s = 0.0 if self._last_turn_at is None else max(0.0, now - self._last_turn_at)
+        pause_s = (
+            0.0 if self._last_turn_at is None else max(0.0, now - self._last_turn_at)
+        )
         self._last_turn_at = now
         self._last_pause_s = pause_s
+
+        # S9 (срез 2): интерпретатор входа → решение хоста «действовать».
+        # Ветки «уточнить», deferred и телеметрия — срезы 3–4.
+        if self.interpreter is not None and self.environment is not None:
+            interpretation = self._interpret_turn(user_input)
+            if self._should_act(interpretation):
+                return self._handle_s9_act(user_input, pause_s)
 
         self._advance_loop(user_input)
         self.history.add_user(user_input)
@@ -261,6 +284,116 @@ class ChatSession:
         if reply is None:
             self.output_fn("[хост промолчал]")
             return True
+        self.loop.mark_spoke()
+        self.history.add_assistant(reply)
+        self.output_fn(reply)
+        return True
+
+    def _interpret_turn(self, user_input: str) -> InputInterpretation:
+        """Разобрать вход интерпретатором (Shell, вне тика).
+
+        Окно — последние ``window_turns`` реплик оператора (история + текущий
+        ввод); состояние хоста в интерпретатор не передаётся (ADR-0016).
+        """
+        assert self.interpreter is not None
+        window_turns = self.interpreter.window_turns
+        messages = [
+            *self.history.as_messages(),
+            {"role": "user", "content": user_input},
+        ]
+        turns = operator_window(messages, window_turns=window_turns)
+        return self.interpreter.interpret(turns)
+
+    def _should_act(self, interpretation: InputInterpretation) -> bool:
+        """Решение хоста «действовать» (SPEC §3.4, счастливый путь)."""
+        assert self.interpreter is not None
+        return (
+            interpretation.act is ActKind.REQUEST
+            and interpretation.result is ResultKind.TIME_NOW
+            and interpretation.confidence >= self.interpreter.min_confidence
+        )
+
+    def _handle_s9_act(self, user_input: str, pause_s: float) -> bool:
+        """S9-ход «действовать»: запрос → тики → озвучивание результата.
+
+        Счастливый путь среза 2: ``open_request`` → тики целевого контура
+        (``GoalDirector`` → ``ToolEffector`` → gate → ``probe_fn``) → текст
+        результата через ``ResultCarrier`` → вторая LLM с ``tool_result`` →
+        ``mark_reply_spoken`` → ``request_closed=1``. Если результата нет —
+        время не выдумывается (ответ без блока результата).
+        """
+        env = self.environment
+        assert env is not None
+        env.reset()
+        env.open_request(tick=self._tick)
+        self._advance_loop(user_input)
+        # Догнать тики, чтобы вектор результата попал в u(t) (result_in_bus).
+        extra = 0
+        while (
+            env.request_open
+            and env.carrier.text
+            and not env.result_in_bus
+            and extra < 4
+        ):
+            self.loop.step_once(self._tick)
+            self._tick += 1
+            extra += 1
+        self.history.add_user(user_input)
+
+        outcome = self.loop.last_outcome
+        f = outcome.result.f if outcome is not None else 0.0
+        valence = outcome.result.valence if outcome is not None else 0.0
+        stress = outcome.result.allostatic_stress if outcome is not None else 0.0
+        gamma = outcome.result.gamma if outcome is not None else 0.0
+        task = self._active_task()
+        if self.show_status:
+            self.output_fn(
+                format_status(
+                    f=f,
+                    valence=valence,
+                    stress=stress,
+                    gamma=gamma,
+                    task=task,
+                    recall_hit=self.loop.last_memory_hit,
+                    drift=self.loop.last_drift,
+                    channel_contrib=(
+                        outcome.channel_contrib if outcome is not None else ()
+                    ),
+                )
+            )
+
+        tool_result = env.carrier.text or None
+        gate_decision = self.gate.request(
+            ActionRequest(
+                name="speak",
+                tier=CapabilityTier.T1,
+                reversible=True,
+                reason="respond",
+                capabilities=frozenset({Capability.SPEAK}),
+            )
+        )
+        if not gate_decision.allowed:
+            self.output_fn("[хост промолчал]")
+            return True
+
+        reply = self.controller.respond(
+            user_text=user_input,
+            f=f,
+            valence=valence,
+            stress=stress,
+            task=task,
+            history=self.history.as_messages()[:-1],  # без текущей реплики
+            new_message=True,
+            goal="respond",
+            partner_name="",
+            decision=None,
+            tool_result=tool_result,
+        )
+        if reply is None:
+            self.output_fn("[хост промолчал]")
+            return True
+        if tool_result is not None:
+            env.mark_reply_spoken()
         self.loop.mark_spoke()
         self.history.add_assistant(reply)
         self.output_fn(reply)

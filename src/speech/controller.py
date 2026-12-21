@@ -130,6 +130,7 @@ class SpeechController:
         goal: str | None = None,
         partner_name: str = "",
         decision: SpeechDecision | None = None,
+        tool_result: str | None = None,
     ) -> str | None:
         """Событийный ответ: frame → messages → LLM.
 
@@ -148,6 +149,8 @@ class SpeechController:
                 ``should_speak`` **не** вызывается: policy — единственный
                 авторитет, ``should_speak`` — рудимент S3 (fallback при
                 ``decision=None``).
+            tool_result: Текст результата инструмента (S9); None/"" — без
+                блока результата (поведение S3–S8 идентично).
 
         Returns:
             Текст ответа или None (не отвечаем / сбой LLM).
@@ -171,6 +174,7 @@ class SpeechController:
             register=register,
             goal=goal or "respond",
             partner_name=partner_name,
+            tool_result=tool_result or "",
         )
         messages = render_messages(frame, user_text, history=history)
         try:

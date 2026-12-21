@@ -29,6 +29,7 @@ from src.core.actuation import (
     ActuationResult,
     ActuationStatus,
 )
+from src.host.gate import GateDenialReason
 from src.host.probe import ProbeEffector
 from src.mcp.probe import ProbeRequest
 
@@ -169,7 +170,16 @@ class ToolEffector(DeferredEffector):
             ProbeRequest(affordance=actuation.payload, reason=actuation.goal)
         )
         status = ActuationStatus.SUCCESS if result.success else ActuationStatus.FAILURE
-        return ActuationResult(status, result.data, reason=result.reason)
+        # «Отложить» — только временный отказ gate по ThrottlePlan (ADR-0017);
+        # постоянные отказы gate (нет права, tier, HITL) — провал попытки.
+        deferred = result.denied_reason is GateDenialReason.THROTTLE_REVOKED
+        return ActuationResult(
+            status,
+            result.data,
+            text=result.text or None,
+            reason=result.reason,
+            deferred=deferred,
+        )
 
 
 class SpeechEffector(DeferredEffector):

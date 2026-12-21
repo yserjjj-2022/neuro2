@@ -229,3 +229,43 @@ class TestValidation:
     def test_bad_register_raises(self) -> None:
         with pytest.raises(ValueError):
             SpeechController(FakeLlmClient(), default_register="epic")
+
+
+class TestToolResult:
+    """T2.0: respond(tool_result=...) добавляет блок результата в промпт (S9)."""
+
+    def test_tool_result_in_prompt(self) -> None:
+        class _Capture:
+            def __init__(self) -> None:
+                self.messages: list[dict[str, object]] = []
+
+            def reply(
+                self, messages: list[dict[str, object]], max_tokens: int = 256
+            ) -> str:
+                del max_tokens
+                self.messages = messages
+                return "Сейчас 12:00."
+
+        llm = _Capture()
+        controller = SpeechController(llm=llm)  # type: ignore[arg-type]
+        reply = controller.respond(
+            user_text="Который час?",
+            f=0.0,
+            valence=0.0,
+            stress=0.0,
+            task="none",
+            tool_result="12:00",
+        )
+        assert reply == "Сейчас 12:00."
+        assert "12:00" in str(llm.messages[0]["content"])
+
+    def test_without_tool_result_unchanged(self) -> None:
+        controller = SpeechController(llm=FakeLlmClient())
+        reply = controller.respond(
+            user_text="привет",
+            f=0.0,
+            valence=0.0,
+            stress=0.0,
+            task="none",
+        )
+        assert reply is not None

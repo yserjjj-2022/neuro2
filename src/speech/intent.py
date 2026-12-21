@@ -55,9 +55,7 @@ GOAL_INSTRUCTIONS: dict[str, str] = {
         "сформулировать проверяемую гипотезу. Не выдумывай факты и не "
         "притворяйся, что знаешь больше, чем знаешь."
     ),
-    "silent": (
-        "Цель: не отвечать. Реплика не нужна."
-    ),
+    "silent": ("Цель: не отвечать. Реплика не нужна."),
 }
 
 # Единый маппинг решения policy в цель интента (S4-долг). Держится рядом с
@@ -187,6 +185,7 @@ class IntentFrame:
     register: str = _DEFAULT_REGISTER
     style: str = "neutral"
     partner_name: str = ""
+    tool_result: str = ""
 
 
 def build_intent_frame(
@@ -200,6 +199,7 @@ def build_intent_frame(
     register: str = _DEFAULT_REGISTER,
     style: str = "neutral",
     partner_name: str = "",
+    tool_result: str = "",
 ) -> IntentFrame:
     """Собрать IntentFrame из состояния хоста.
 
@@ -212,6 +212,8 @@ def build_intent_frame(
         goal: Цель реплики.
         register: Речевой режим (валидируется).
         style: Стиль.
+        partner_name: Принятое имя партнёра.
+        tool_result: Текст результата инструмента (S9; "" — результата нет).
 
     Returns:
         IntentFrame.
@@ -231,6 +233,7 @@ def build_intent_frame(
         register=register,
         style=style,
         partner_name=partner_name,
+        tool_result=tool_result,
     )
 
 
@@ -269,6 +272,14 @@ def _system_prompt(frame: IntentFrame) -> str:
     if frame.precedents:
         joined = "\n".join(f"- {p}" for p in frame.precedents)
         lines.append(f"Уместные прецеденты из прошлого:\n{joined}")
+    if frame.tool_result:
+        # S9: результат инструмента — факт для ответа (в шину он идёт только
+        # вектором; текст попадает сюда через переносчик). Время и прочие
+        # данные не выдумывать сверх этого блока.
+        lines.append(
+            "Результат инструмента (используй как факт, не выдумывай "
+            f"и не искажай):\n{frame.tool_result}"
+        )
     return "\n".join(lines)
 
 
@@ -287,7 +298,9 @@ def render_messages(
     Returns:
         Список messages для chat-API (system, история..., user).
     """
-    messages: list[dict[str, Any]] = [{"role": "system", "content": _system_prompt(frame)}]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": _system_prompt(frame)}
+    ]
     messages.extend(history)
     messages.append({"role": "user", "content": user_text})
     return messages

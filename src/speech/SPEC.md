@@ -124,11 +124,16 @@ class SpeechController:
                  recall_limit=3, default_register="brief") -> None: ...
     def recall_precedents(self, user_text: str) -> tuple[str, ...]: ...
     def respond(self, *, user_text, f, valence, stress, task, history=(),
-                register=None, new_message=True, goal=None) -> str | None: ...
+                register=None, new_message=True, goal=None, partner_name="",
+                decision=None, tool_result=None) -> str | None: ...
 ```
 
 Новое сообщение → всегда отвечаем; иначе — инициатива при F > порога.
 Ошибки LLM/recall → `None` + лог (речь не роняет тик).
+
+`tool_result` (S9) — текст результата инструмента; при непустом значении
+`build_intent_frame` добавляет в system-промпт блок «Результат инструмента»
+(факт, не выдумывать). `None`/"" → поведение S3–S8 идентично.
 
 `goal` (S4) — цель реплики из policy (`respond`/`initiative`/`identify_partner`);
 `None` → `"respond"` (S3-совместимость). `ChatSession` при включённой policy
@@ -158,11 +163,22 @@ class ChatSession:
         clock=time.monotonic,
         vigilance=None,          # S5: Vigilance Gate
         joint_agency=None,       # S5: Joint Agency
+        interpreter=None,        # S9: InputInterpreter; None → S3–S8
+        environment=None,        # S9: RequestEnvironment; None → S3–S8
     ) -> None: ...
     def run(self, max_turns: int = 0) -> int: ...
 ```
 
 Ввод → сообщение в loop → N тиков → `controller.respond` → печать.
+
+**S9 (интерпретатор + среда запроса):** при `interpreter` и `environment`
+новый ввод сначала разбирается (`InputInterpreter.interpret`, вне тика), затем:
+- *действовать* → `env.reset()` → `env.open_request(tick)` → тики →
+  `controller.respond(..., tool_result=env.carrier.text)` → при результате
+  `env.mark_reply_spoken()` → `request_closed=1`;
+- *не действовать / сбой* → обычный речевой путь S3/S4 (срез 2 — только
+  «действовать/не действовать»; перегруз, deferred-жизненный цикл и ветка
+  «уточнить» — срезы 3–4).
 
 **ToM (S5):** `ChatSession` владеет `PartnerModel`; на реплике считает
 нормированную паузу (`tm.normalize_pause`) и вызывает `observe(...)`, затем

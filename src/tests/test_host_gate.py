@@ -12,6 +12,7 @@ from src.host.gate import (
     CapabilityGate,
     CapabilityTier,
     GateDecision,
+    GateDenialReason,
 )
 
 
@@ -219,3 +220,57 @@ class TestGranularCapabilities:
         )
         assert decision.allowed is False
         assert "missing capabilities" in decision.reason
+
+
+class TestGateDenialReason:
+    """Структурная причина отказа gate (S9, ADR-0017)."""
+
+    def _req(self) -> ActionRequest:
+        return ActionRequest(
+            name="probe:get_current_time",
+            tier=CapabilityTier.T3,
+            reversible=True,
+            reason="test",
+            capabilities=frozenset({Capability.READ, Capability.ACT_REVERSIBLE}),
+        )
+
+    def test_allowed_has_none(self) -> None:
+        decision = CapabilityGate(max_tier=CapabilityTier.T4).request(self._req())
+        assert decision.allowed is True
+        assert decision.denial is GateDenialReason.NONE
+
+    def test_throttle_revoked(self) -> None:
+        gate = CapabilityGate(max_tier=CapabilityTier.T4)
+        gate.revoke(Capability.ACT_REVERSIBLE, reason=GateDenialReason.THROTTLE_REVOKED)
+        decision = gate.request(self._req())
+        assert decision.allowed is False
+        assert decision.denial is GateDenialReason.THROTTLE_REVOKED
+
+    def test_grant_clears_revocation_reason(self) -> None:
+        gate = CapabilityGate(max_tier=CapabilityTier.T4)
+        gate.revoke(Capability.ACT_REVERSIBLE, reason=GateDenialReason.THROTTLE_REVOKED)
+        gate.grant(Capability.ACT_REVERSIBLE)
+        assert gate.request(self._req()).allowed is True
+
+    def test_missing_capability(self) -> None:
+        gate = CapabilityGate(
+            max_tier=CapabilityTier.T4, granted=frozenset({Capability.READ})
+        )
+        decision = gate.request(self._req())
+        assert decision.denial is GateDenialReason.MISSING_CAPABILITY
+
+    def test_tier_exceeded(self) -> None:
+        gate = CapabilityGate(max_tier=CapabilityTier.T1)
+        decision = gate.request(self._req())
+        assert decision.denial is GateDenialReason.TIER_EXCEEDED
+
+    def test_hitl_required(self) -> None:
+        gate = CapabilityGate(max_tier=CapabilityTier.T4)
+        req = ActionRequest(
+            name="act",
+            tier=CapabilityTier.T4,
+            reversible=False,
+            reason="test",
+            capabilities=frozenset({Capability.READ, Capability.ACT_IRREVERSIBLE}),
+        )
+        assert gate.request(req).denial is GateDenialReason.HITL_REQUIRED

@@ -203,3 +203,35 @@ class TestEscapeHatchMessage:
 
     def test_no_task_generic(self) -> None:
         assert escape_hatch_message(task="none", stress=0.0) != ""
+
+
+class TestToolResultBlock:
+    """T2.0: текст результата инструмента в IntentFrame/промпте (S9)."""
+
+    def test_frame_has_tool_result(self) -> None:
+        frame = build_intent_frame(
+            f=0.0,
+            valence=0.0,
+            stress=0.0,
+            task="none",
+            tool_result="12:00",
+        )
+        assert frame.tool_result == "12:00"
+
+    def test_render_contains_tool_result(self) -> None:
+        frame = build_intent_frame(
+            f=0.0,
+            valence=0.0,
+            stress=0.0,
+            task="none",
+            tool_result="12:00",
+        )
+        messages = render_messages(frame, "Который час?")
+        system = messages[0]["content"]
+        assert "Результат инструмента" in system
+        assert "12:00" in system
+
+    def test_no_block_without_result(self) -> None:
+        frame = build_intent_frame(f=0.0, valence=0.0, stress=0.0, task="none")
+        messages = render_messages(frame, "привет")
+        assert "Результат инструмента" not in messages[0]["content"]
