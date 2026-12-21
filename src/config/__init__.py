@@ -14,6 +14,7 @@ Re-exports:
     ActuationConfig — actuation sequencing parameters (S8)
     GoalConfig — goal-loop outcomes/priorities (S8 pass 2)
     OptionDeclaration — option effect/guard semantics by stable ID (S8 pass 2)
+    InterpConfig — input interpreter parameters (S9, slice 1)
     load_preset / available_presets — named deterministic presets (S7)
 """
 
@@ -26,6 +27,7 @@ from .params import (
     GoalConfig,
     HomeostasisConfig,
     HostConfig,
+    InterpConfig,
     MemoryConfig,
     OptionDeclaration,
     PolicyConfig,
@@ -43,6 +45,7 @@ __all__ = [
     "GoalConfig",
     "HomeostasisConfig",
     "HostConfig",
+    "InterpConfig",
     "MemoryConfig",
     "OptionDeclaration",
     "PolicyConfig",

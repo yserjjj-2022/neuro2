@@ -64,7 +64,9 @@ def _trace(action: Action) -> PolicyTrace:
         chosen=action,
         reason=f"test {action.value}",
         candidates=(
-            PolicyCandidate(action, pragmatic=1.0, epistemic=0.0, value=1.0, reason="t"),
+            PolicyCandidate(
+                action, pragmatic=1.0, epistemic=0.0, value=1.0, reason="t"
+            ),
         ),
     )
 
@@ -118,9 +120,7 @@ class TestCheckState:
         assert check_state(_view(), tuple(StateInvariant)) == ()
 
     def test_nan_fails_finite(self) -> None:
-        assert "finite" in check_state(
-            _view(f=float("nan")), (StateInvariant.FINITE,)
-        )
+        assert "finite" in check_state(_view(f=float("nan")), (StateInvariant.FINITE,))
 
     def test_inf_fails_finite(self) -> None:
         assert "finite" in check_state(
@@ -128,9 +128,7 @@ class TestCheckState:
         )
 
     def test_negative_f_fails(self) -> None:
-        assert "f_nonneg" in check_state(
-            _view(f=-0.1), (StateInvariant.F_NONNEG,)
-        )
+        assert "f_nonneg" in check_state(_view(f=-0.1), (StateInvariant.F_NONNEG,))
 
     def test_negative_stress_fails(self) -> None:
         assert "stress_nonneg" in check_state(
@@ -225,13 +223,9 @@ class TestCheckIntent:
         )
 
     def test_nan_valence_fails(self) -> None:
-        frame = build_intent_frame(
-            f=1.0, valence=float("nan"), stress=0.0, task="none"
-        )
+        frame = build_intent_frame(f=1.0, valence=float("nan"), stress=0.0, task="none")
         assert "affect_consistent" in check_intent(
-            _intent_view(
-                frame=frame, state_valence=float("nan")
-            ),
+            _intent_view(frame=frame, state_valence=float("nan")),
             tuple(IntentInvariant),
         )
 
@@ -263,9 +257,7 @@ class TestScenario:
             )
 
     def test_measure_from_born_is_zero(self) -> None:
-        assert (
-            Scenario(id="x", link="state", preset="baseline").measure_from() == 0
-        )
+        assert Scenario(id="x", link="state", preset="baseline").measure_from() == 0
 
     def test_measure_from_matured_is_zero(self) -> None:
         scenario = Scenario(
@@ -336,14 +328,13 @@ class TestPrecondition:
         assert not Precondition.primed(3).applies_to(Precondition.primed(2))
 
 
+@pytest.mark.slow
 class TestIntentRunner:
     """Shell: звено 3 (интент) прогоняется и не даёт нарушений grounding."""
 
     def test_intent_scenarios_pass(self, tmp_path: Path) -> None:
         runner = BehavioralChainRunner(workdir=tmp_path)
-        results = [
-            r for r in runner.run_all() if r.scenario.link == "intent"
-        ]
+        results = [r for r in runner.run_all() if r.scenario.link == "intent"]
         assert results
         assert all(r.passed for r in results)
         assert all(r.intent_violations == () for r in results)
@@ -665,9 +656,7 @@ class TestActuationRunner:
 
     def test_llm_failure_is_graceful(self, tmp_path: Path) -> None:
         """Сбой LLM не роняет прогон: ответ None, звено 4 помечает сбой."""
-        runner = BehavioralChainRunner(
-            workdir=tmp_path, llm_factory=FailingLlmClient
-        )
+        runner = BehavioralChainRunner(workdir=tmp_path, llm_factory=FailingLlmClient)
         result = runner.run(
             Scenario(
                 id="actuation.respond.failure",
@@ -758,9 +747,7 @@ class TestCheckFidelity:
         assert result.distortion is DistortionClass.MASKING
 
     def test_non_finite_fails(self) -> None:
-        result = check_fidelity(
-            self._pair(), score_a=float("nan"), score_b=1.0
-        )
+        result = check_fidelity(self._pair(), score_a=float("nan"), score_b=1.0)
         assert not result.passed
         assert result.distortion is DistortionClass.MASKING
 
@@ -834,14 +821,12 @@ class TestFidelityHarness:
         scorer = EmbeddingToneScorer(embedder=FakeEmbedder(dim=32))
         harness = FidelityHarness(self._faithful, scorer=scorer)
         # Детерминированный fake-эмбеддер: порядок по scope сохранён.
-        scope = [
-            r for r in harness.run_all() if r.pair.axis is ToneAxis.GOAL_SCOPE
-        ]
+        scope = [r for r in harness.run_all() if r.pair.axis is ToneAxis.GOAL_SCOPE]
         assert scope and all(r.passed for r in scope)
 
     @pytest.mark.skipif(
-        not (os.environ.get("LLM_API_KEY") or os.environ.get("EMBEDDER_API_KEY")),
-        reason="opt-in: real LLM fidelity run requires an API key",
+        not os.environ.get("LLM_API_KEY"),
+        reason="opt-in: real LLM fidelity run requires LLM_API_KEY",
     )
     def test_real_llm_opt_in(self) -> None:
         """Opt-in прогон с реальной LLM: порядок сигнала, не абсолют (§7.6).
@@ -1116,6 +1101,7 @@ class TestMicroReport:
         assert any("эталон 30%" in line and "✗" in line for line in lines)
 
 
+@pytest.mark.slow
 class TestBehavioralCli:
     """CLI-вход b-теста (S7; --behavioral)."""
 
@@ -1191,7 +1177,6 @@ class TestBehavioralCli:
         )
         assert _run_behavioral(compare_args) == 0
 
-
     def test_run_behavioral_writes_json_and_passes(self, tmp_path: Path) -> None:
         """CLI-прогон born-корпуса: код 0 и сериализуемый отчёт."""
         import json
@@ -1213,11 +1198,10 @@ class TestBehavioralCli:
         report = json.loads(report_path.read_text())
         assert report["summary"]["failed"] == 0
         assert report["scenarios"]
-        assert all(
-            s["precondition"] == "born" for s in report["scenarios"]
-        )
+        assert all(s["precondition"] == "born" for s in report["scenarios"])
 
 
+@pytest.mark.slow
 class TestBehavioralChainRunner:
     """Shell: детерминированный прогон сценариев поверх HostLoop."""
 
@@ -1278,6 +1262,7 @@ class TestBehavioralChainRunner:
         assert all(r.passed for r in results)
 
 
+@pytest.mark.slow
 class TestPreconditionRunner:
     """Shell: фильтрация применимых и прогрев primed (VALIDATION §7.8)."""
 
@@ -1294,8 +1279,7 @@ class TestPreconditionRunner:
         results = runner.run_all(precondition=Precondition.born())
         assert results
         assert all(
-            r.scenario.precondition.kind is PreconditionKind.BORN
-            for r in results
+            r.scenario.precondition.kind is PreconditionKind.BORN for r in results
         )
         assert all(r.passed for r in results)
 
@@ -1304,8 +1288,7 @@ class TestPreconditionRunner:
         results = runner.run_all(precondition=Precondition.primed(1))
         assert results
         assert all(
-            r.scenario.precondition.kind is PreconditionKind.PRIMED
-            for r in results
+            r.scenario.precondition.kind is PreconditionKind.PRIMED for r in results
         )
         assert all(r.passed for r in results)
 
@@ -1328,8 +1311,7 @@ class TestPreconditionRunner:
         results = runner.run_matured()
         assert results
         assert all(
-            r.scenario.precondition.kind is PreconditionKind.MATURED
-            for r in results
+            r.scenario.precondition.kind is PreconditionKind.MATURED for r in results
         )
         assert all(r.passed for r in results)
 

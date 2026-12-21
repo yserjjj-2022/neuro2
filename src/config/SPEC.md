@@ -80,6 +80,7 @@ API-настройки эмбеддера — в окружении (`.env`), н
 | `autonomy` | AutonomyConfig() | автономия (S6) |
 | `actuation` | ActuationConfig() | секвенирование актуаций (S8) |
 | `goal` | GoalConfig() | цели и приоритеты целевого контура (S8 п2) |
+| `interp` | InterpConfig() | интерпретатор входа (S9, срез 1) |
 | `option_declarations` | () | семантика опций `effect`/`guard` (S8 п2) |
 
 ### SpeechConfig (S3)
@@ -171,6 +172,18 @@ API-настройки эмбеддера — в окружении (`.env`), н
 `OptionDeclaration` (frozen): `option_id: str` (непустой), `effect: Effect | None`,
 `guard: Guard | None` (хотя бы одно задано).
 
+### InterpConfig (S9, срез 1)
+
+| Поле | Дефолт | Смысл |
+|---|---|---|
+| `enabled` | False | Включать интерпретатор входа; False → S1–S8 идентичны |
+| `window_turns` | 2 | Сколько последних реплик подавать интерпретатору |
+| `min_confidence` | 0.5 | Порог уверенности для решения «действовать» |
+| `result_dim` | 4 | Размерность вектора результата в шине (= `DEFAULT_PROBE_DIM`) |
+| `result_hold_ticks` | 1 | Сколько тиков результат держится в `u(t)` |
+| `request_ttl_ticks` | 20 | Срок жизни отложенного запроса, тики |
+| `state_channel` | False | Канал состояния A-мин (`ThrottlePlan` → gate) |
+
 ## Пресеты (S7-B)
 
 ```python
@@ -228,6 +241,8 @@ CLI: `--preset NAME [--preset-file PATH]`.
    `GoalConfig`: `max_attempts<1`, `deadline_ticks<0`, `cooldown_ticks<0`
    → ValueError. `OptionDeclaration`: пустой `option_id` или ни `effect`, ни
    `guard` → ValueError.
+   `InterpConfig`: `window_turns<1`, `min_confidence`∉[0,1], `result_dim<1`,
+   `result_hold_ticks<0`, `request_ttl_ticks<1` → ValueError.
 2. Все dataclass — frozen.
 3. DI через `build()`.
 4. **Валидация при сборке** (`build_host_loop`, fail-fast): каждый `option_id`

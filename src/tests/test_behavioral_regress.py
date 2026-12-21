@@ -217,6 +217,7 @@ class TestCanonicalScenarios:
         assert any(e["memory_hit"] for e in events2), "recall found nothing"
 
 
+@pytest.mark.slow
 class TestLongHorizon:
     """C10: длинный горизонт (VALIDATION.md §3, S6 проход 2).
 
