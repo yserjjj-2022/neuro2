@@ -21,10 +21,15 @@ preemptions) = 42.
 BACKLOG: +`channel_contrib` (CSV-вклады каналов шины в F) = 43.
 S8 (проход 2): +6 полей целевого контура (selected_goal/goal_reason/goal_attempt/
 goal_achieved/goal_call_status/active_specialization) = 49.
+S9 (срезы 4): +15 полей интерпретатора/среды/deferred (interp_act/interp_result/
+interp_confidence, request_open/time_result/result_in_bus/reply_spoken/
+request_closed, deferred/deferred_notice/deferred_recovered/request_expired/
+request_dropped, tool_result_len, state_channel) + `event_kind` (`tick`/`state`)
+= 65.
 
 ## Публичный интерфейс
 
-### TelemetryEvent (frozen dataclass, 49 полей)
+### TelemetryEvent (frozen dataclass, 65 полей)
 
 ```python
 @dataclass(frozen=True)
@@ -78,7 +83,27 @@ class TelemetryEvent:
     channel_contrib: str  # CSV-вклады каналов шины в F (BACKLOG)
     phase: str
     mode: str
+    # S9 (срезы 4): дефолты пустые/0 — совместимость с событиями S1–S8
+    interp_act: str = ""  # тип речевого акта интерпретатора
+    interp_result: str = ""  # нужный результат из закрытого словаря
+    interp_confidence: float = 0.0  # уверенность [0, 1]
+    request_open: bool = False  # открыт запрос time
+    time_result: bool = False  # цель time_result удовлетворена (1 в простое)
+    result_in_bus: bool = False  # вектор результата включён в u(t)
+    reply_spoken: bool = False  # ответ по результату произнесён
+    request_closed: bool = False  # результат в шине и ответ произнесён
+    deferred: bool = False  # отказ gate по A-мин (отложить)
+    deferred_notice: bool = False  # выдан шаблон «перегружен, отложу»
+    deferred_recovered: bool = False  # отложенный запрос дошёл до успеха
+    request_expired: bool = False  # истёк TTL открытого запроса
+    request_dropped: bool = False  # запрос закрыт новым ходом
+    tool_result_len: int = 0  # длина текста результата инструмента
+    state_channel: bool = False  # признак режима A-мин
+    event_kind: str = "tick"  # "tick" (тик) или "state" (снимок вне тика)
 ```
+
+Анализ по строкам (отпечатки, `--behavioral-json`) учитывает только
+`event_kind == "tick"`; `state`-строки пишет `HostLoop.log_state()`.
 
 ### serialize_event (Core)
 

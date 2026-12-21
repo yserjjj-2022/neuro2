@@ -83,6 +83,16 @@ critical slowing down, протокол сброса), консолидация 
 runtime-генератор backward chaining, дефолт off (`ActuationConfig`); валидация —
 VALIDATION §7.10 (инварианты звеньев 4–5, ablation, fidelity, сквозной прогон
 через `HostLoop.tick_actuation`). 1290 тестов.
+**S9 (мост «сообщение → состояние → действие»), срезы 1–4:** интерпретатор
+входа (`src/interp/`, закрытая схема, без имён инструментов и без состояния
+хоста), боевая среда запроса `RequestEnvironment` (факты `request_open`,
+`time_result`, `result_in_bus`, `reply_spoken`, `request_closed`; переносчик
+`ResultCarrier`), цель `time_result` → `tool:get_current_time` через
+`GoalDirector`/`ToolEffector`/`ProbeEffector`/gate, A-мин (`--state-channel`:
+`ThrottlePlan` отзывает `ACT_REVERSIBLE` → «отложить», шаблон и жизненный цикл
+deferred с TTL), ветка «уточнить» (`confidence < min_confidence`), телеметрия
+полей S9 (`interp_*`, факты среды, `deferred*`, `event_kind`). Дефолт off
+(`InterpConfig.enabled=False`); 1563 теста.
 Мок-сенсорика (`src/host/sources.py`), параметры (`src/config/`), CLI.
 
 **Веса каналов (честная обработка сигналов, BACKLOG):** важность канала
@@ -139,6 +149,23 @@ snapshot → категориальный вердикт → ветвление;
 сохраняется (`--behavioral-save-baseline`) и сравнивается по полосе
 (`--behavioral-baseline`/`--behavioral-band`). Операторский протокол —
 `stages/S7_HITL_PROTOCOL.md`.
+
+S9-демо (реальное время `mcp-server-time` через `configs/integrations.toml`):
+
+```bash
+UV_PYTHON=.venv/bin/python uv run python -m src --chat --interp --llm fake \
+    --embedder fake --db /tmp/s9-demo.db --integrations configs/integrations.toml
+```
+
+Флаги S9: `--interp` — включить интерпретатор входа, боевую среду запроса,
+цель `time_result`, ветку «уточнить» и телеметрию S9 (требует `--chat`);
+`--state-channel` — A-мин: `ThrottlePlan.active` отзывает `ACT_REVERSIBLE`
+у gate (отложить запрос); `--interp-overload` — демо-перегруз
+(`reflex_threshold=0.0`, требует `--state-channel`). С `--llm fake`
+интерпретатор и озвучивание — детерминированные эвристики (без сети); с
+`--llm api` обе роли выполняет реальная модель. `UV_PYTHON` нужен, если
+системный Python ниже 3.10 (требование `mcp-server-time`). Реплика «Который
+час?» печатает реальное время из `mcp-server-time`.
 
 ## Лицензия
 

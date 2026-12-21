@@ -235,9 +235,18 @@ class HostLoop:
     @property
     def last_goal_deferred(self) -> bool: ...  # S9 срез 3
     def consume_goal_deferred(self) -> bool: ...  # S9 срез 3
+    def log_state(self) -> None: ...  # S9 срез 4: событие вне тика
     @property
     def escape_hatch_active(self) -> bool: ...
 ```
+
+`log_state()` (S9, срез 4) пишет событие телеметрии с фактами среды вне тика
+(например, `request_closed=1` сразу после озвучивания) с тем же номером тика
+и `event_kind="state"`. Обычные события `step_once` имеют `event_kind="tick"`.
+Анализ по строкам (`behavioral_fingerprint`, `--behavioral-json`) берёт только
+`tick`; снимки `state` не удваивают ответные тики. S9-факты в телеметрию
+поставляются средой через `telemetry_fields()` (duck-typing; ядро S9 не
+импортирует).
 
 `state_channel: bool = False` (S9, срез 3, A-мин) — при `True` в `step_once`
 после `plan_throttle` `ThrottlePlan.active` отзывает у gate зондирования
@@ -291,10 +300,13 @@ T4/`ACT_IRREVERSIBLE` (нужен HITL-токен). Неизвестный аф�
 сбой транспорта → `ProbeResult(success=False)` без исключений (не роняет тик).
 Транспорт инъецируется (`probe_fn`); по умолчанию — детерминированный mock.
 
-S9 (срез 2): `ProbeFn` возвращает `ProbeObservation(data, text)` или
+S9 (срез 2): `ProbeFn` возвращает `ProbeObservation(data, text, error)` или
 `Iterable[float]`; `ProbeResult` несёт `text`, `denied` и структурную причину
 `denied_reason: GateDenialReason | None` (отказ gate — `denied=True`, ошибка
-сервиса — `denied=False`). `ToolEffector` переносит `text` в
+сервиса — `denied=False`). Сбой сервиса не выглядит успехом: при
+`observation.error` (нет маршрута/ошибка клиента/`not result.success`) или
+пустом наблюдении `ProbeEffector.probe` возвращает `success=False` с причиной
+`probe error: …` и `denied=False`. `ToolEffector` переносит `text` в
 `ActuationResult.text` и выставляет `ActuationResult.deferred` только при
 `THROTTLE_REVOKED`.
 
@@ -319,6 +331,9 @@ LLM) и вектор в сегмент `tool_result` шины (`result_hold_tick
 Флаги deferred-жизненного цикла: `deferred_notice`, `deferred_recovered`
 (`mark_deferred`, `submit_result`). `probe_fn(base)` — обёртка транспорта:
 успешное наблюдение с текстом/вектором → `submit_result`.
+Срез 4: `note_interp(act=..., result=..., confidence=...)` запоминает выход
+интерпретатора для телеметрии; `telemetry_fields()` отдаёт снимок S9-фактов
+для `HostLoop` (duck-typing, без импорта S9-специфики ядром).
 
 `ResultCarrier`: `put(affordance, text, tick)` / `clear()` / `result` /
 `text` — переносчик текста результата от инструмента к озвучиванию (в шину

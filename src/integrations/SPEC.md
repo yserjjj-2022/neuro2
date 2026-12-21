@@ -189,6 +189,16 @@ def hash_text_to_vector(text: str, dim: int = 4) -> tuple[float, ...]: ...
 Текстовый вывод тула хешируется (SHA-256) в вектор фиксированной размерности
 (шина говорит числами). Сбой отдельного сервера не роняет остальные.
 
+S9 (срезы 2–4): `ProbeTransport.__call__` возвращает `ProbeObservation(data,
+text, error)`. При отсутствии маршрута, `MCPClientError` или
+`not result.success` наблюдение пустое, а `error` несёт причину (транспорт →
+`ProbeEffector` → `success=False`, не успех с пустым вектором). Маршрут —
+`ToolRoute(client, tool, arguments, reversible)`; `reversible` по умолчанию
+`False` (fail-safe, ADR-0012 §4), 3-кортеж `_as_route` — только для
+тестов/legacy и тоже даёт `False`. В `connect_probe_transport` обратимость
+выводится из `ToolInfo.annotations` + доверия источника:
+`classify_reversible(annotations, trusted=provenance is OFFICIAL)` (T4.0).
+
 ## Инварианты
 
 1. **Каталог ≠ runtime:** `IntegrationRegistry` не хранит `SignalSource`,
