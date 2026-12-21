@@ -279,8 +279,33 @@ T4/`ACT_IRREVERSIBLE` (нужен HITL-токен). Неизвестный аф�
 сбой транспорта → `ProbeResult(success=False)` без исключений (не роняет тик).
 Транспорт инъецируется (`probe_fn`); по умолчанию — детерминированный mock.
 
+S9 (срез 2): `ProbeFn` возвращает `ProbeObservation(data, text)` или
+`Iterable[float]`; `ProbeResult` несёт `text`, `denied` и структурную причину
+`denied_reason: GateDenialReason | None` (отказ gate — `denied=True`, ошибка
+сервиса — `denied=False`). `ToolEffector` переносит `text` в
+`ActuationResult.text` и выставляет `ActuationResult.deferred` только при
+`THROTTLE_REVOKED`.
+
 `build_host_loop(config, meter=None)` — колонки под фактический `bus_dim`,
 гомеостат из `config.homeostasis`, `policy_config` из `config.policy`.
+
+## RequestEnvironment и ResultCarrier (request_environment.py, result_carrier.py, S9)
+
+Боевая `Environment` + `SignalProvider` (тег `tool_result`) для среза S9.
+Факты: `request_open`, `time_result`, `result_in_bus`, `reply_spoken`,
+`request_closed = request_open and result_in_bus and reply_spoken`.
+`time_result=1` в простое (нет открытого запроса) и после успешного
+`submit_result`; `open_request(tick)` → `request_open=1`, `time_result=0`.
+`submit_result(text, data, tick)` кладёт текст в `ResultCarrier` (для второй
+LLM) и вектор в сегмент `tool_result` шины (`result_hold_ticks` тиков начиная
+со следующего тика; в тик включения — `result_in_bus=1`). `reset()` на новом
+ходе закрывает открытый запрос (`last_close_reason="reset"`).
+`probe_fn(base)` — обёртка транспорта: успешное наблюдение с текстом/вектором
+→ `submit_result`. TTL и флаги deferred-жизненного цикла — срез 3 (SPEC §8.1).
+
+`ResultCarrier`: `put(affordance, text, tick)` / `clear()` / `result` /
+`text` — переносчик текста результата от инструмента к озвучиванию (в шину
+идёт только вектор).
 
 ## Effectors (effectors.py, S8 этап 6)
 
@@ -492,11 +517,28 @@ class Capability(Enum):
     ACT_IRREVERSIBLE
 
 
+class GateDenialReason(Enum):  # S9 срез 2
+    NONE
+    THROTTLE_REVOKED  # временный отзыв права по ThrottlePlan (A-мин)
+    MISSING_CAPABILITY
+    TIER_EXCEEDED
+    HITL_REQUIRED
+
+
+@dataclass(frozen=True)
+class GateDecision:
+    allowed: bool
+    reason: str
+    denial: GateDenialReason = GateDenialReason.NONE  # структурная причина
+
+
 class CapabilityGate:
     def __init__(self, max_tier=CapabilityTier.T1, *, granted=None) -> None: ...
     def request(self, req: ActionRequest) -> GateDecision: ...
     def grant(self, capability: Capability) -> None: ...
-    def revoke(self, capability: Capability) -> None: ...
+    def revoke(
+        self, capability: Capability, *, reason: GateDenialReason | None = None
+    ) -> None: ...
 ```
 
 Единая точка side-effect (ADR-0005 §9). Проверки по порядку: требуемые
@@ -505,6 +547,13 @@ Fail-safe deny в каждом случае. Гранулярные права (
 под throttle сохранить `SPEAK`, отозвав `THINK` (дорогой инициативный LLM).
 Речь (T1, обратимая) проходит через gate для аудита; внешних необратимых
 действий на S4 нет.
+
+**Структурная причина отказа (S9 срез 2):** `GateDecision.denial` отличает
+временный отзыв права (`revoke(..., reason=THROTTLE_REVOKED)`) от постоянного
+(`MISSING_CAPABILITY`, `TIER_EXCEEDED`, `HITL_REQUIRED`). `grant` сбрасывает
+записанную причину. `ProbeResult.denied`/`denied_reason` →
+`ActuationResult.deferred = (denied_reason is THROTTLE_REVOKED)` →
+`ExecutorOutcome.last_deferred`. Решение «отложить» в `GoalDirector` — срез 3.
 
 ## ControlChannel (control.py, S4 минимальный)
 

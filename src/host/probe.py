@@ -26,12 +26,14 @@ from src.mcp.probe import (
     AffordanceMap,
     ProbeRequest,
     ProbeResult,
+    ProbeReturn,
+    as_observation,
 )
 
 logger = logging.getLogger(__name__)
 
-# Транспорт зондирования: имя аффорданса → вектор данных.
-ProbeFn = Callable[[Affordance], tuple[float, ...]]
+# Транспорт зондирования: имя аффорданса → вектор данных или наблюдение (S9).
+ProbeFn = Callable[[Affordance], ProbeReturn]
 
 
 def _mock_probe(affordance: Affordance) -> tuple[float, ...]:
@@ -55,9 +57,7 @@ class ProbeEffector:
         gate: CapabilityGate | None = None,
         probe_fn: ProbeFn | None = None,
     ) -> None:
-        self.affordances = (
-            affordances if affordances is not None else AffordanceMap()
-        )
+        self.affordances = affordances if affordances is not None else AffordanceMap()
         self.gate = gate if gate is not None else CapabilityGate()
         self.probe_fn: ProbeFn = probe_fn if probe_fn is not None else _mock_probe
 
@@ -104,12 +104,25 @@ class ProbeEffector:
         )
         if not decision.allowed:
             logger.info("probe denied: %s", decision.reason)
-            return ProbeResult(affordance.name, False, (), decision.reason)
+            return ProbeResult(
+                affordance.name,
+                False,
+                (),
+                decision.reason,
+                denied=True,
+                denied_reason=decision.denial,
+            )
 
         try:
-            data = self.probe_fn(affordance)
+            observation = as_observation(self.probe_fn(affordance))
         except Exception as exc:  # noqa: BLE001 — зондирование не роняет тик
             logger.error("probe failed: %s (%s)", affordance.name, exc)
             return ProbeResult(affordance.name, False, (), f"probe error: {exc}")
 
-        return ProbeResult(affordance.name, True, tuple(data), decision.reason)
+        return ProbeResult(
+            affordance.name,
+            True,
+            observation.data,
+            decision.reason,
+            text=observation.text,
+        )

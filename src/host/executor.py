@@ -50,6 +50,9 @@ class ExecutorOutcome:
         last_reason: Причина последнего терминального исхода этого тика (атрибуция
             отказа: Gate deny / отказ сервиса, §11); "" — нет терминального
             исхода/причина не объявлена.
+        last_deferred: Последний терминальный исход этого тика — временный отказ
+            gate по ``ThrottlePlan`` (``ActuationResult.deferred``, ADR-0017):
+            «отложить», попытка не сгорает.
     """
 
     status: NodeStatus
@@ -59,6 +62,7 @@ class ExecutorOutcome:
     preemptions: int = 0
     started_goal: str | None = None
     last_reason: str = ""
+    last_deferred: bool = False
 
 
 def node_at(root: Node, path: tuple[int, ...]) -> Node:
@@ -226,6 +230,7 @@ class ActuatorExecutor:
 
         completed = self._poll_effectors()
         last_reason = completed[-1].reason if completed else ""
+        last_deferred = completed[-1].deferred if completed else False
         context = TickContext(facts=facts, action_status=dict(self._statuses))
         status, memory = tick(root, context)
 
@@ -234,7 +239,14 @@ class ActuatorExecutor:
             self._final = status
             preemptions = self._apply_preemption(None)
             return ExecutorOutcome(
-                status, None, 0.0, tuple(completed), preemptions, None, last_reason
+                status,
+                None,
+                0.0,
+                tuple(completed),
+                preemptions,
+                None,
+                last_reason,
+                last_deferred,
             )
 
         running = node_at(root, memory.running_path)
@@ -251,6 +263,7 @@ class ActuatorExecutor:
                 preemptions,
                 None,
                 last_reason,
+                last_deferred,
             )
 
         target: Actuation = running.actuation
@@ -270,6 +283,7 @@ class ActuatorExecutor:
                 preemptions,
                 None,
                 last_reason,
+                last_deferred,
             )
 
         preemptions = self._apply_preemption(target.goal)
@@ -286,4 +300,5 @@ class ActuatorExecutor:
             preemptions,
             started_goal,
             last_reason,
+            last_deferred,
         )

@@ -11,9 +11,14 @@ Functional Core / Imperative Shell (ADR-0004): all functions here are pure.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from src.mcp.models import SignalCategory
+
+if TYPE_CHECKING:
+    from src.host.gate import GateDenialReason
 
 
 @dataclass(frozen=True)
@@ -88,6 +93,34 @@ class ProbeRequest:
 
 
 @dataclass(frozen=True)
+class ProbeObservation:
+    """Наблюдение транспорта: вектор для шины + текст для озвучивания (S9).
+
+    Граница (SPEC §7): в шину идёт только вектор; текст результата не
+    является сигналом шины — он передаётся переносчиком (``ResultCarrier``) во
+    вторую LLM и в метрику.
+
+    Attributes:
+        data: Вектор данных (→ шина).
+        text: Человекочитаемый текст результата ("" если нет).
+    """
+
+    data: tuple[float, ...] = ()
+    text: str = ""
+
+
+# Транспорт может вернуть наблюдение (S9) или прежний «голый» вектор.
+ProbeReturn = ProbeObservation | Iterable[float]
+
+
+def as_observation(value: ProbeReturn) -> ProbeObservation:
+    """Привести ответ транспорта к ``ProbeObservation`` (совместимость)."""
+    if isinstance(value, ProbeObservation):
+        return value
+    return ProbeObservation(data=tuple(float(v) for v in value), text="")
+
+
+@dataclass(frozen=True)
 class ProbeResult:
     """Результат зондирования (в том числе отказ gate).
 
@@ -96,12 +129,18 @@ class ProbeResult:
         success: Успешно ли выполнено (False при отказе/сбое).
         data: Возвращённый вектор данных (пусто при отказе).
         reason: Причина (успех/отказ/сбой) — для телеметрии.
+        text: Текст результата (S9; "" при отказе/сбое или без текста).
+        denied: Отказ именно gate (не отказ сервиса/ошибка транспорта).
+        denied_reason: Структурная причина отказа gate (None — не отказ gate).
     """
 
     affordance: str
     success: bool
     data: tuple[float, ...]
     reason: str
+    text: str = ""
+    denied: bool = False
+    denied_reason: GateDenialReason | None = None
 
 
 def default_affordances() -> AffordanceMap:

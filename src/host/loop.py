@@ -54,6 +54,7 @@ from src.host.resources import ResourceMeter, ResourceProvider
 from src.host.sources import (
     BusSegment,
     SignalBus,
+    SignalProvider,
     channel_importance,
 )
 from src.host.text_source import TextMessageProvider
@@ -1029,6 +1030,16 @@ def build_host_loop(
         message_provider=message_provider,
     )
     providers = build_providers(bus_registry.specs, sensor_ctx)
+    # S9: сегмент tool_result шины — провайдер боевой среды запроса
+    # (RequestEnvironment, SPEC §6). Только при interp.enabled: при False
+    # шина и телеметрия S1–S8 идентичны.
+    if (
+        config.interp.enabled
+        and environment is not None
+        and isinstance(environment, SignalProvider)
+        and environment.tag not in {p.tag for p in providers}
+    ):
+        providers = [*providers, environment]
     bus = SignalBus(providers)
     prior_dim = config.memory.prior_dim if memory is not None else 0
     total_dim = bus.bus_dim + prior_dim
@@ -1040,7 +1051,9 @@ def build_host_loop(
     ranks: dict[str, float] = {
         provider.tag: spec.rank
         for spec, provider in zip(
-            enabled_sensors(bus_registry.specs), providers, strict=True
+            enabled_sensors(bus_registry.specs),
+            providers[: len(enabled_sensors(bus_registry.specs))],
+            strict=True,
         )
         if spec.rank is not None
     }

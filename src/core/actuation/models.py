@@ -377,6 +377,9 @@ class ActuationResult:
         reason: Причина исхода (аудит/атрибуция отказа, §11): например, отказ
             Gate (``denied ...``) или отказ сервиса (``probe error: ...``).
             Пусто — причина не объявлена (совместимость).
+        deferred: Отказ gate временный — право отозвано по ``ThrottlePlan``
+            (``THROTTLE_REVOKED``, ADR-0017): попытка не сгорает, запрос
+            «отложен». Прочие отказы gate — ``False`` (провал попытки).
     """
 
     status: ActuationStatus
@@ -384,6 +387,7 @@ class ActuationResult:
     actuation: Actuation | None = None
     text: str | None = None
     reason: str = ""
+    deferred: bool = False
 
 
 @dataclass(frozen=True)
