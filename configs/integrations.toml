@@ -5,6 +5,8 @@
 # Неизвестные ключи/виды/транспорты → ValueError до прогона (fail-fast).
 #
 # Запуск: uv run python -m src --integrations configs/integrations.toml --ticks 5
+# S9-демо (реальное время): uv run python -m src --chat --interp --llm fake \
+#     --integrations configs/integrations.toml
 
 # Оставить только официальный time-сервер (выключить прочие MCP):
 [[integrations]]
@@ -27,7 +29,7 @@ tool_args = { get_current_time = { timezone = "Europe/Moscow" } }
 name = "battery"
 rank = 3.0
 
-# Включить community web-search (по умолчанию выключен):
+# Community web-search (по умолчанию выключен; в демо time не нужен и тянет npx):
 [[integrations]]
 name = "web-search"
 kind = "tool"
@@ -36,4 +38,4 @@ command = "npx"
 args = ["-y", "web-search-mcp"]
 category = "exteroceptive"
 provenance = "community"
-enabled = true
+enabled = false

@@ -210,8 +210,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--interp",
         action="store_true",
-        help="Включить S9 (срез 2): интерпретатор входа, боевая среда запроса, "
-        "цель time_result и вызов get_current_time. Требует --chat.",
+        help="Включить S9 (срезы 1–4): интерпретатор входа, боевая среда запроса, "
+        "цель time_result, вызов get_current_time, ветка «уточнить» и "
+        "телеметрия полей S9. Требует --chat. Демо: --chat --interp "
+        "--llm fake --integrations configs/integrations.toml.",
     )
     parser.add_argument(
         "--state-channel",
@@ -580,7 +582,7 @@ class _HeuristicInterpLlm:
                 {
                     "act": "request",
                     "result": "time_now",
-                    "slots": [{"role": "query", "span": "час"}],
+                    "slots": [{"role": "time_phrase", "span": "час"}],
                     "confidence": 0.9,
                 },
                 ensure_ascii=False,
@@ -614,6 +616,7 @@ def _run_chat(
     args: argparse.Namespace,
     social: SocialConfig,
     environment: RequestEnvironment | None = None,
+    clients: tuple = (),
 ) -> int:
     """Запустить диалоговый стенд (S3/S5).
 
@@ -621,6 +624,8 @@ def _run_chat(
         loop: Собранный host loop (с включённой памятью и речью).
         args: Аргументы CLI (llm, model, register, f_threshold).
         social: Параметры социального контура (S5).
+        environment: Боевая среда запроса S9 (None → S3/S4).
+        clients: Открытые MCP-клиенты (закрываются на выходе из чата).
 
     Returns:
         Код выхода (0 — успех).
@@ -687,6 +692,8 @@ def _run_chat(
         turns = session.run(max_turns=0)
     finally:
         loop.close()
+        for client in clients:
+            client.close()
     logger.info("Chat session ended: %d turns", turns)
     return 0
 
@@ -904,7 +911,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.chat:
-        return _run_chat(loop, args, social, environment=environment)
+        return _run_chat(
+            loop, args, social, environment=environment, clients=probe_clients
+        )
 
     stopping = {"flag": False}
 

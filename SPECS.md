@@ -25,13 +25,13 @@
 | `core/homeostasis` | [SPEC](src/core/homeostasis/SPEC.md) | [PLAN](src/core/homeostasis/PLAN.md) | [README](src/core/homeostasis/README.md) | ✅ реализовано (S4) | S4 |
 | `core/policy` | [SPEC](src/core/policy/SPEC.md) | [PLAN](src/core/policy/PLAN.md) | [README](src/core/policy/README.md) | ✅ реализовано (S4) | S4 |
 | `memory` | [SPEC](src/memory/SPEC.md) | [PLAN](src/memory/PLAN.md) | [README](src/memory/README.md) | ✅ store/recall + эмбеддер/приор/роутер (S2) | S2 |
-| `telemetry` | [SPEC](src/telemetry/SPEC.md) | [PLAN](src/telemetry/PLAN.md) | [README](src/telemetry/README.md) | ✅ реализовано (24 поля) | S1–S4 |
+| `telemetry` | [SPEC](src/telemetry/SPEC.md) | [PLAN](src/telemetry/PLAN.md) | [README](src/telemetry/README.md) | ✅ реализовано (S1–S4 + поля S9, `event_kind`) | S1–S4/S9 |
 | `mcp` | [SPEC](src/mcp/SPEC.md) | [PLAN](src/mcp/PLAN.md) | [README](src/mcp/README.md) | ✅ контракт + аффордансы + transport stdio | S1/S2/S6 |
 | `integrations` | [SPEC](src/integrations/SPEC.md) | [PLAN](src/integrations/PLAN.md) | [README](src/integrations/README.md) | ✅ реализовано (реестр + MCP-транспорт stdio) | S6+ |
 | `host` | [SPEC](src/host/SPEC.md) | [PLAN](src/host/PLAN.md) | [README](src/host/README.md) | ✅ реализовано (S1/S2/S4/S6/S7) | S1/S2/S4/S6/S7 |
 | `config` | [SPEC](src/config/SPEC.md) | [PLAN](src/config/PLAN.md) | [README](src/config/README.md) | ✅ реализовано (S1/S2/S3/S4/S7) | S1–S4/S7 |
 | `speech` | [SPEC](src/speech/SPEC.md) | [PLAN](src/speech/PLAN.md) | [README](src/speech/README.md) | ✅ реализовано (S3/S4/S7) | S3/S4/S7 |
-| `interp` | [SPEC](src/interp/SPEC.md) | [PLAN](src/interp/PLAN.md) | [README](src/interp/README.md) | ✅ срез 1–3: интерпретатор, time_goal, A-мин/deferred | S9 |
+| `interp` | [SPEC](src/interp/SPEC.md) | [PLAN](src/interp/PLAN.md) | [README](src/interp/README.md) | ✅ срезы 1–4: интерпретатор, time_goal, A-мин/deferred, «уточнить», телеметрия | S9 |
 | `tm` | [SPEC](src/tm/SPEC.md) | [PLAN](src/tm/PLAN.md) | [README](src/tm/README.md) | ✅ реализовано (S5) | S5 |
 | `core/selfcontrol` | [SPEC](src/core/selfcontrol/SPEC.md) | — | [README](src/core/selfcontrol/README.md) | ✅ реализовано (S6/S7) | S6/S7 |
 | `core/factorization` | [SPEC](src/core/factorization/SPEC.md) | — | [README](src/core/factorization/README.md) | ✅ реализовано (S6) | S6 |
@@ -46,7 +46,7 @@
 | `host/goal_director` | — | — | — | ✅ реализовано (целевой контур в runtime) | S8 п2 |
 | `config/actuation` | — | — | — | ✅ реализовано (`ActuationConfig`, дефолт off) | S8 |
 | `config/goal` | — | — | — | ✅ реализовано (`GoalConfig`/`OptionDeclaration`, дефолт off) | S8 п2 |
-| `tests` | — | — | [README](src/tests/README.md) | ✅ pytest (1412) | все |
+| `tests` | — | — | [README](src/tests/README.md) | ✅ pytest (1563) | все |
 
 SPEC стадии — `stages/S6_SPEC.md`, `stages/S6_PLAN.md`;
 диагностика — `stages/S7_SPEC.md`, `stages/S7_PLAN.md`,
@@ -74,7 +74,9 @@ SPEC стадии — `stages/S6_SPEC.md`, `stages/S6_PLAN.md`;
 актуаций ✅ (executive, BT, async, MCP-действие; ADR-0012;
 `stages/ACTUATION_PLAN.md`) → `S8` проход 2 ✅ (целевой контур в runtime:
 цель из снимка фактов, pragmatic относительно цели, жизненный цикл исполнения;
-ADR-0014/0015, `stages/S8_PASS2_SPEC.md`).
+ADR-0014/0015, `stages/S8_PASS2_SPEC.md`) → `S9` мост «сообщение → состояние →
+действие» ✅ срезы 1–4 (интерпретатор входа, среда запроса, A-мин/deferred,
+«уточнить», телеметрия; ADR-0016/0017, `stages/S9_SPEC.md`).
 
 Подробно — [`BUILD_ROADMAP.md`](BUILD_ROADMAP.md); ворота — [`VALIDATION.md`](VALIDATION.md).
 
