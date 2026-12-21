@@ -21,3 +21,10 @@ dev = [
     "pyright>=1.1.414",
     "ruff==0.17.0",
 ]
+
+[tool.pytest.ini_options]
+# Быстрое подмножество по умолчанию; полный набор: pytest -m 
+addopts = "-m 'not slow'"
+markers = [
+    "slow: долгие поведенческие/долгогоризонтные прогоны (полный набор: pytest -m '')",
+]

@@ -328,6 +328,7 @@ class TestPrecondition:
         assert not Precondition.primed(3).applies_to(Precondition.primed(2))
 
 
+@pytest.mark.slow
 class TestIntentRunner:
     """Shell: звено 3 (интент) прогоняется и не даёт нарушений grounding."""
 
@@ -1100,6 +1101,7 @@ class TestMicroReport:
         assert any("эталон 30%" in line and "✗" in line for line in lines)
 
 
+@pytest.mark.slow
 class TestBehavioralCli:
     """CLI-вход b-теста (S7; --behavioral)."""
 
@@ -1199,6 +1201,7 @@ class TestBehavioralCli:
         assert all(s["precondition"] == "born" for s in report["scenarios"])
 
 
+@pytest.mark.slow
 class TestBehavioralChainRunner:
     """Shell: детерминированный прогон сценариев поверх HostLoop."""
 
@@ -1259,6 +1262,7 @@ class TestBehavioralChainRunner:
         assert all(r.passed for r in results)
 
 
+@pytest.mark.slow
 class TestPreconditionRunner:
     """Shell: фильтрация применимых и прогрев primed (VALIDATION §7.8)."""
 
