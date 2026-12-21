@@ -1,9 +1,10 @@
 # SPEC.md — S9, срез 1 (G0): мост «сообщение → time → ответ»
 
-Статус: **черновик G0** (на подтверждение). Ветка: `docs/s9-g0-spec` (от `main`).
-Стадия S9 — спринт «мост сообщение → состояние → действие» (ворота G0–G2,
-`BACKLOG.md`). Этот документ описывает **только срез 1**: сообщение оператора →
-интерпретатор входа → цель хоста → вызов `time` → результат → ответ.
+Статус: **G0 подтверждён (2026-12-21)**; правки G0 внесены (§13). Ветка:
+`docs/s9-g0-confirm` (от `main`). Стадия S9 — спринт «мост сообщение →
+состояние → действие» (ворота G0–G2, `BACKLOG.md`). Этот документ описывает
+**только срез 1**: сообщение оператора → интерпретатор входа → цель хоста →
+вызов `time` → результат → ответ.
 
 Связанные документы:
 - `BACKLOG.md` — раздел S9 (решения, границы спринта, A-мин, H-0016a/b/c)
@@ -16,7 +17,7 @@
 
 ---
 
-## 1. Открытый вопрос Q1 (первый пункт): переносчик результата `time` → вторая LLM
+## 1. Открытый вопрос Q1 (первый пункт, подтверждён): переносчик результата `time` → вторая LLM
 
 ### 1.1 Что есть в коде сейчас
 
@@ -137,6 +138,14 @@
 В отчёте G1/G2 формулировка строго: «доказано влияние **гомеостатического**
 состояния; влияние аффективного — не проверялось».
 
+**Как читать проверку (а).** Режим «без состояния» — это `state_channel=False`
+(канал A-мин выключен). Тогда проверка (а) доказывает, что **проводка канала
+работает и детерминирована**: при перегрузе с включённым каналом хост
+откладывает, без канала — запускает. Это **приёмка механизма**, а не открытие,
+что «состояние влияет на действие»: с выключенным каналом сравниваются два
+режима одного механизма. Сквозной проход без хоста (режим (2)) — отдельно для
+проверки (в), не для (а).
+
 ---
 
 ## 3. Вход: интерпретатор (закрытая схема)
@@ -186,8 +195,8 @@
 
 | Условие | Решение | Действие |
 |---|---|---|
-| `act=request`, `result=time_now`, `confidence ≥ min_confidence` | **действовать** | `request_open := 1`, цепочка на `tool:get_current_time` |
-| `act=request`, `result=time_now`, `confidence < min_confidence` | **уточнить** | без инструмента; вторая LLM задаёт уточняющий вопрос |
+| `act=request`, `result=time_now`, `confidence ≥ min_confidence` | **действовать** | `request_open := 1`, `time_result := 0`, цепочка на `tool:get_current_time` |
+| `act=request`, `result=time_now`, `confidence < min_confidence` | **уточнить** | без инструмента; вторая LLM задаёт уточняющий вопрос (тест — в приёмке §11) |
 | `act=statement/correction/cancel/other` или `result=None` | **не действовать** | обычный речевой путь S3/S4 |
 | сбой LLM/валидации интерпретатора | **деградация** | без инструмента; обычный речевой путь + телеметрия ошибки |
 
@@ -238,13 +247,15 @@
 - Разбор **записывается и воспроизводится** при разных состояниях; LLM заново
   **не вызывается** (иначе шум модели подмешивается в оценку вклада состояния).
 - Одно и то же понимание (`act=request`, `result=time_now`, `confidence ≥
-  min_confidence`), два состояния хоста:
-  - **норма:** `ThrottlePlan.active=False` → gate разрешает → инструмент
-    вызван → реальный результат в ответе; `request_closed=1`;
-  - **перегруз:** `ThrottlePlan.active=True` → gate отзывает
-    `ACT_REVERSIBLE` → инструмент **не вызван** (транспорт не тронут) → ответ
-    отложен/без выдуманного времени; `request_closed=0`.
-- Сценарий C6 «ресурсный перегруз» уже есть и детерминирован.
+  min_confidence`), два режима канала состояния:
+  - **норма / `state_channel=False`:** gate разрешает → инструмент вызван →
+    реальный результат в ответе; `request_closed=1`;
+  - **перегруз / `state_channel=True`:** `ThrottlePlan.active=True` → gate
+    отзывает `ACT_REVERSIBLE` → инструмент **не вызван** (транспорт не тронут)
+    → `deferred`, шаблон; `request_closed=0`.
+- Сценарий C6 «ресурсный перегруз» уже есть и детерминирован. Отчёт: это
+  **приёмка механизма** (проводка + детерминизм), а не утверждение «состояние
+  влияет» (см. §2).
 
 ---
 
@@ -254,16 +265,38 @@
 
 | Факт | Смысл | Кто выставляет |
 |---|---|---|
-| `request_open` | интерпретатор выделил исполнимый запрос (`act=request`, `result=time_now`, `confidence ≥ min_confidence`) | Shell (ChatSession) при разборе |
-| `time_result` | `tool:get_current_time` вернул успех (получены текст и вектор) | Shell по `ExecutorOutcome.completed` (SUCCESS) |
+| `request_open` | интерпретатор выделил исполнимый запрос (`act=request`, `result=time_now`, `confidence ≥ min_confidence`) | Shell (ChatSession) при разборе: `open_request()` |
+| `time_result` | **«цель `time_result` удовлетворена»**: `1`, когда **открытого запроса нет** (цель простаивает, попытки не тратятся) **или** `get_current_time` вернул успех; `0` — пока запрос открыт и результата ещё нет | `RequestEnvironment.observe`/`open_request`/`submit_result` |
 | `result_in_bus` | вектор результата включён в `u(t)` (шина прочитала сегмент `tool_result`) | `RequestEnvironment.read` на тике включения |
 | `reply_spoken` | вторая LLM сформировала и выдала ответ | Shell после успешного `respond` |
-| `request_closed` | `result_in_bus == 1` **и** `reply_spoken == 1` | `RequestEnvironment.observe` (композитный) |
+| `request_closed` | `result_in_bus == 1` **и** `reply_spoken == 1` (при открытом запросе; без запроса — `0`, не отчёт) | `RequestEnvironment.observe` |
+
+**Семантика `time_result` (важно — исправление G0).** Цель `PreferredOutcome(
+TIME_RESULT, target=1.0)` не должна простаивать без открытого запроса: иначе
+`GoalDirector` каждый тик выбирает её, `Condition(request_open)` проваливается
+(«not launched»), `_finish_failed` тратит `max_attempts`, наступает `exhausted`,
+а счётчик сбрасывается только по изменению `time_result` — настоящий запрос
+после простоя может не запуститься; кроме того, `active` постоянно подавляет
+S6 `explore()`. Поэтому:
+
+- **нет открытого запроса** → `observe()` отдаёт `time_result=1.0` (цель
+  выполнена, `select_goal` → `None`, попытки не тратятся, `active=False`);
+- **`open_request()`** → `request_open=1`, `time_result=0` (цель выбрана,
+  `Condition(request_open)` проходит, цепочка запускается);
+- **`submit_result(...)`** (успех инструмента) → `time_result=1`;
+- **`reset()` / TTL истёк / новый ход** → запрос закрывается, `request_open=0`,
+  `time_result=1` (снова «нет запроса»);
+- **отказ gate (deferred)** → `request_open=1`, `time_result=0` до истечения
+  TTL или успеха (см. §8.1).
+
+Тест приёмки: «N тиков без запроса → `attempts` не растут, `exhausted=False`,
+`goal_director.active=False`, `explore()` не подавлен; после `open_request()`
+цель запускается с первой попытки».
 
 ### 5.2 Цель и декларация опции
 
 ```python
-TIME_RESULT = Fact("time_result", description="Результат time получен.")
+TIME_RESULT = Fact("time_result", description="Цель time_result удовлетворена.")
 REQUEST_OPEN = Fact("request_open", description="Запрос на time открыт.")
 
 outcomes = (PreferredOutcome(TIME_RESULT, target=1.0),)
@@ -275,6 +308,13 @@ declarations = (
     ),
 )
 ```
+
+- `TIME_RESULT` — **цель-исход «запрос закрыт результатом или запроса нет»**:
+  `RequestEnvironment.observe` возвращает `time_result=1.0` при отсутствии
+  открытого запроса и после успешного `submit_result`; `open_request()`
+  сбрасывает его в `0.0`. Так `select_goal` даёт `None` в простое (попытки не
+  тратятся, S6 `explore()` не подавлен) и выбирает цель только при открытом
+  запросе.
 
 - Инструмент: интеграция `time` (`mcp-server-time`), MCP-тул
   `get_current_time`; в окне опций — `Option.id="tool:get_current_time"`,
@@ -317,10 +357,12 @@ class RequestEnvironment:
     def observe(self) -> Mapping[str, float]: ...  # request_open, time_result,
                                                    # result_in_bus, reply_spoken,
                                                    # request_closed
-    def open_request(self) -> None: ...            # request_open=1, сброс прошлого результата
+    def open_request(self) -> None: ...            # request_open=1, time_result=0,
+                                                   # сброс прошлого результата
     def submit_result(self, text: str, data: tuple[float, ...], tick: int) -> None: ...
     def mark_reply_spoken(self) -> None: ...
-    def reset(self) -> None: ...                   # новый ход
+    def close_request(self, *, reason: str) -> None: ...  # "ttl"|"reset"|"new"
+    def reset(self) -> None: ...                   # новый ход (закрывает открытый запрос)
 
     # SignalProvider (сегмент tool_result)
     tag = "tool_result"
@@ -335,7 +377,13 @@ class RequestEnvironment:
 - `read(tick, now)` возвращает вектор в течение `result_hold_ticks` (дефолт 1)
   тика(ов) начиная со следующего после `submit_result`, затем нули; в тике
   включения в `u(t)` выставляет `result_in_bus := 1`.
-- `request_closed` в `observe` = `1.0 if result_in_bus and reply_spoken else 0.0`.
+- `request_closed` в `observe` = `1.0 if request_open and result_in_bus and
+  reply_spoken else 0.0`.
+- `open_request()` ставит `request_open=1`, `time_result=0`, сбрасывает
+  `result_in_bus`/`reply_spoken` и запоминает тик открытия; `close_request`
+  (TTL/новый ход) ставит `request_open=0`, `time_result=1`, `request_closed=0`.
+- TTL (`request_ttl_ticks`) проверяется в `observe`/`read` по текущему тику;
+  истечение → `close_request(reason="ttl")` + телеметрия `request_expired=1`.
 - Создаётся Shell'ом (`_run_chat`/S9-wiring), передаётся в
   `build_host_loop(environment=env)` (как `Environment` для `GoalDirector`) и
   добавляется в шину как провайдер `tool_result` (когда `InterpConfig.enabled`).
@@ -352,7 +400,7 @@ replay событие `submit_result` (текст/вектор/тик) пише�
 ## 7. Определение «запрос закрыт»
 
 **`request_closed = 1` тогда и только тогда, когда одновременно выполнены два
-условия:**
+условия (при открытом запросе):**
 
 1. **Результат в шине:** вектор результата `get_current_time` включён в `u(t)`
    (шина прочитала сегмент `tool_result`; факт `result_in_bus=1`). Текст при
@@ -361,10 +409,10 @@ replay событие `submit_result` (текст/вектор/тик) пише�
    (`reply_spoken=1`; `SpeechController.respond` вернул текст, gate речи
    разрешил).
 
-Если хотя бы одно условие не выполнено — `request_closed=0`. При отказе gate
+Если хотя бы одно условие не выполнено — `request_closed=0`. Без открытого
+запроса `request_closed=0` (не отчёт: закрывать нечего). При отказе gate
 (A-мин) инструмент не вызывается, `time_result=0`, `result_in_bus=0`,
-`request_closed=0`; ответ не должен содержать выдуманного времени (допустим
-шаблон «отложено» или молчание — см. §8).
+`request_closed=0`; ответ не должен содержать выдуманного времени (см. §8.1).
 
 ---
 
@@ -392,8 +440,39 @@ replay событие `submit_result` (текст/вектор/тик) пише�
    `SpeechController.respond(..., tool_result=text)` (вторая LLM; gate речи и
    policy — как в S4); успех → `env.mark_reply_spoken()` →
    `request_closed=1`; вывод ответа.
-5. **Если результата нет:** не выдумывать время; при deferred — шаблон
-   «отложено»/молчание; телеметрия фиксирует причину.
+5. **Если результата нет:** не выдумывать время; при deferred — короткий
+   детерминированный шаблон (без LLM) и жизненный цикл §8.1; телеметрия
+   фиксирует причину.
+
+### 8.1 Жизненный цикл отложенного запроса (deferred)
+
+Отказ gate (A-мин) — не провал, а **отложенный запрос** с ограниченным сроком
+жизни:
+
+- **TTL.** `InterpConfig.request_ttl_ticks` (стартовое значение 20 тиков,
+  в `src/config`, калибровка после пилота). Считается от `open_request()`.
+  Пока запрос открыт и TTL не истёк, `time_result=0`, `request_open=1`, и
+  `GoalDirector` повторяет цепочку на каждом тике (с `cooldown_ticks`
+  анти-дребезгом). Инструмент не вызывается, пока gate отказывает.
+- **Что видит оператор при отказе.** В том же ходе — короткий
+  детерминированный шаблон без LLM (в стиле escape hatch):
+  «Сейчас перегружен, отложу запрос.» Телеметрия: `deferred=1`,
+  `deferred_notice=1`. Выдуманного времени в ответе нет.
+- **Успех в пределах TTL.** Ресурсы нормализовались → gate разрешает →
+  инструмент вызван → `time_result=1` → `submit_result` → `result_in_bus=1` →
+  вторая LLM озвучивает реальный результат (даже без нового ввода) →
+  `reply_spoken=1` → `request_closed=1`. Телеметрия: `deferred_recovered=1`.
+- **Истечение TTL.** `close_request(reason="ttl")`: `request_open=0`,
+  `time_result=1` (цель снова «выполнена», попытки не тратятся),
+  `request_closed=0`; телеметрия `request_expired=1`. Дополнительного
+  сообщения оператору нет (он уже предупреждён при отказе).
+- **Новый ход.** Перед разбором нового ввода `env.reset()`: любой открытый
+  запрос закрывается без результата (старый отложенный результат **не**
+  озвучивается в новом ходе), `request_open=0`, `time_result=1`,
+  `result_in_bus=0`, `reply_spoken=0`; телеметрия `request_dropped=1`, если
+  запрос был открыт. Новый ввод разбирается с нуля.
+- **Сбой/уточнение/не-действие** закрывают ход без открытого запроса
+  (`request_open=0`, `time_result=1`).
 
 В тестах — детерминированные fake LLM (интерпретатор и озвучивание) и fake
 `probe_fn`, возвращающий текст «12:00» и вектор; CLI-демо — с реальным
@@ -406,7 +485,7 @@ replay событие `submit_result` (текст/вектор/тик) пише�
 | Модуль | Что меняется |
 |---|---|
 | `src/interp/` (новый) | `models.py`, `schema.py`/`validate.py`, `prompt.py` (Core); `interpreter.py` (Shell, `InterpLlmClient` Protocol) |
-| `src/config/params.py` | `InterpConfig` (`enabled=False`, `window_turns=2`, `min_confidence=0.5`, `result_dim=4`, `result_hold_ticks=1`, `state_channel=False`) |
+| `src/config/params.py` | `InterpConfig` (`enabled=False`, `window_turns=2`, `min_confidence=0.5`, `result_dim=4`, `result_hold_ticks=1`, `request_ttl_ticks=20`, `state_channel=False`) |
 | `src/mcp/probe.py` | `ProbeObservation`; `ProbeResult.text`, `ProbeResult.denied` |
 | `src/host/probe.py` | `ProbeFn` принимает `ProbeObservation`/tuple; `ProbeEffector.probe` копирует `text`/`denied` |
 | `src/integrations/runtime.py` | `ProbeTransport` возвращает `ProbeObservation(data=..., text=...)` |
@@ -434,7 +513,10 @@ replay событие `submit_result` (текст/вектор/тик) пише�
 - `interp_act`, `interp_result`, `interp_confidence` — выход интерпретатора;
 - `request_open`, `time_result`, `result_in_bus`, `reply_spoken`,
   `request_closed` — факты среды;
-- `deferred` (1/0) — отказ gate по A-мин;
+- `deferred` (1/0) — отказ gate по A-мин; `deferred_notice` (1/0) — шаблон
+  выдан; `deferred_recovered` (1/0) — отложенный запрос дошёл до успеха;
+  `request_expired` (1/0) — истёк TTL; `request_dropped` (1/0) — закрыт новым
+  ходом;
 - `tool_result_len` (длина текста; сам текст — в отдельном логе результата,
   если нужен для replay/метрики (в));
 - `state_channel` — признак режима A-мин.
@@ -467,17 +549,31 @@ replay событие `submit_result` (текст/вектор/тик) пише�
 **Критерии приёмки среза 1 (для G1):**
 - [ ] Интерпретатор: закрытая схема, валидация, 100% тест «без имён
       инструментов/действий», вход — только 1–2 реплики текста.
+- [ ] **Простой не тратит попытки:** N тиков без открытого запроса
+      (`time_result=1`, `select_goal` → `None`) → `goal_attempt` не растёт,
+      `exhausted=False`, `goal_director.active=False`, S6 `explore()` не
+      подавлен; после `open_request()` цель запускается с первой попытки.
 - [ ] `tool:get_current_time` в окне; `backward_chain` строит цепочку по
       декларации; реальный вызов через `ProbeEffector` (fake и MCP).
 - [ ] Переносчик результата (T2.0): текст `time` доходит до второй LLM; в шину
       уходит только вектор; тест «12:00» в ответе.
-- [ ] `RequestEnvironment`: боевая среда; `request_closed` = `result_in_bus` и
-      `reply_spoken`; факт включения в `u(t)` виден в телеметрии.
+- [ ] `RequestEnvironment`: боевая среда; `request_closed` = `request_open` и
+      `result_in_bus` и `reply_spoken`; факт включения в `u(t)` виден в
+      телеметрии.
 - [ ] A-мин: при `ThrottlePlan.active` gate отзывает `ACT_REVERSIBLE`,
       инструмент не вызван, `deferred`, попытка не сгорает; при нормализации —
       вызов проходит.
-- [ ] Проверка (а): воспроизводимый разбор, два состояния → разные решения
-      (действовать/отложить), LLM заново не вызывается.
+- [ ] **Жизненный цикл отложенного запроса (§8.1):** при отказе — шаблон
+      «Сейчас перегружен, отложу запрос.»; повтор в пределах TTL; успех →
+      реальный ответ без нового ввода (`deferred_recovered=1`); истечение TTL →
+      `request_expired=1`, закрытие без второго сообщения; новый ход →
+      `request_dropped=1`, старый результат не озвучивается.
+- [ ] **Ветка «уточнить»:** `confidence < min_confidence` → инструмент не
+      вызван, `request_open=0`, вторая LLM задаёт уточняющий вопрос (тест с
+      fake LLM).
+- [ ] Проверка (а): воспроизводимый разбор, `state_channel=True` vs `False` →
+      разные решения (отложить/действовать), LLM заново не вызывается; в
+      отчёте — «приёмка механизма», не «открытие».
 - [ ] CLI-демо с `configs/integrations.toml` (`time`) печатает реальное время.
 - [ ] Существующие тесты (1425) зелёные; новые — по модулям.
 
@@ -497,20 +593,32 @@ replay событие `submit_result` (текст/вектор/тик) пише�
 
 ---
 
-## 13. Открытые вопросы G0 (к подтверждению)
+## 13. Вопросы G0 — подтверждено (2026-12-21)
 
-1. **Q1 (первый пункт):** переносчик результата — `ProbeObservation`/`text` +
-   `ResultCarrier` + `SpeechController(tool_result=...)`; оценка T2.0 до кода
-   (§1). Подтверждаем?
-2. **Определение «без состояния»** для проверки (а): рекомендация — (1)
-   замороженное состояние хоста на базовом уровне для режима «без»; (2)
-   сквозной проход без хоста — отдельно для проверки (в). Зафиксировать в
-   SPEC/PLAN (см. BACKLOG).
-3. **Цель `GoalDirector` в срезе 1:** `time_result` (одна актуация tool), а
-   `request_closed` — композитный факт среды; либо директор владеет и речью
-   (цепочка `tool → speak`) — дороже (нужен `attach_speech` в runtime).
-   Рекомендация: первое.
-4. **Порог `min_confidence`** (стартовое 0.5) и окно `window_turns=2` —
-   подтвердить до пилота; калибровка — после G1.
-5. **`result_dim`** сегмента `tool_result` (дефолт 4) и `result_hold_ticks=1` —
-   согласовать с `DEFAULT_PROBE_DIM=4` (`src/integrations/runtime.py`).
+Статус: **подтверждено** (ответы ниже фиксируют SPEC среза 1).
+
+1. **Q1 — переносчик результата (подтверждено):** да, схема §1.3
+   (`ProbeObservation`/`text` → `ProbeResult.text` → `ToolEffector` →
+   `ResultCarrier` → `SpeechController(tool_result=...)`; в шину — только
+   вектор). Оценка T2.0 — в PLAN до кода.
+2. **Q2 — режим «без состояния» (подтверждено):** для проверки (а) «без
+   состояния» — это `state_channel=False` (канал A-мин выключен). Сквозной
+   проход без хоста (вариант (2)) — отдельно для проверки (в), не для (а).
+   Проверка (а) — приёмка механизма (детерминизм и проводка), не открытие, что
+   «состояние влияет»; формулировка в отчёте — §2.
+3. **Q3 — цель `GoalDirector` в срезе 1 (подтверждено):** `time_result` (одна
+   актуация tool), речь — шаг Shell; `request_closed` — композитный факт
+   среды. Цепочка `tool → speak` в BT — расширение после среза 1.
+4. **Q4 — стартовые значения (подтверждено):** `min_confidence=0.5`,
+   `window_turns=2`; без калибровки, калибровка — после G1.
+5. **Q5 — размерности (подтверждено):** `result_dim=4` согласуется с
+   `DEFAULT_PROBE_DIM=4`; `result_hold_ticks=1`, `request_ttl_ticks=20` —
+   стартовые значения в `src/config`.
+
+**Исправления G0, внесённые в SPEC:**
+- семантика `time_result` (§5.1–5.2): цель выполнена без открытого запроса
+  (`time_result=1` в простое, `open_request()` → `0`), чтобы простой не тратил
+  попытки и не подавлял S6 `explore()`;
+- жизненный цикл отложенного запроса (§8.1): TTL, повтор, что видит оператор,
+  поведение при новом ходе;
+- ветка «уточнить» — оставлена в срезе 1 и внесена в критерии приёмки (§11).
