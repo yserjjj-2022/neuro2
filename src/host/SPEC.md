@@ -233,8 +233,20 @@ class HostLoop:
     @property
     def last_goal_telemetry(self) -> tuple[str, str, int, bool, str, str]: ...  # S8 п2
     @property
+    def last_goal_deferred(self) -> bool: ...  # S9 срез 3
+    def consume_goal_deferred(self) -> bool: ...  # S9 срез 3
+    @property
     def escape_hatch_active(self) -> bool: ...
 ```
+
+`state_channel: bool = False` (S9, срез 3, A-мин) — при `True` в `step_once`
+после `plan_throttle` `ThrottlePlan.active` отзывает у gate зондирования
+`Capability.ACT_REVERSIBLE` с причиной `GateDenialReason.THROTTLE_REVOKED`, а
+при нормализации возвращает право (`grant`). При `state_channel=False` (дефолт)
+gate не трогается — поведение S1–S8 идентично. `last_goal_deferred` —
+последний тик целевого контура завершился «отложено»; `consume_goal_deferred()`
+возвращает и сбрасывает накопленный признак (Shell — `ChatSession` — решает,
+выдать ли шаблон оператору).
 
 `probe_effector: ProbeEffector | None` — создаётся при `config.autonomy.enabled`
 (карта аффордансов + gate). `explore()` — мягкий драйв: зондирует только при
@@ -298,10 +310,13 @@ S9 (срез 2): `ProbeFn` возвращает `ProbeObservation(data, text)` �
 `submit_result`; `open_request(tick)` → `request_open=1`, `time_result=0`.
 `submit_result(text, data, tick)` кладёт текст в `ResultCarrier` (для второй
 LLM) и вектор в сегмент `tool_result` шины (`result_hold_ticks` тиков начиная
-со следующего тика; в тик включения — `result_in_bus=1`). `reset()` на новом
-ходе закрывает открытый запрос (`last_close_reason="reset"`).
-`probe_fn(base)` — обёртка транспорта: успешное наблюдение с текстом/вектором
-→ `submit_result`. TTL и флаги deferred-жизненного цикла — срез 3 (SPEC §8.1).
+со следующего тика; в тик включения — `result_in_bus=1`). `request_ttl_ticks`
+(старт 20 тиков; под throttle `dt_scale=2` по реальному времени вдвое) →
+`close_request(reason="ttl")`, `last_expired=True`. `reset()` на новом ходе
+закрывает открытый запрос (`last_close_reason="reset"`, `request_dropped=True`).
+Флаги deferred-жизненного цикла: `deferred_notice`, `deferred_recovered`
+(`mark_deferred`, `submit_result`). `probe_fn(base)` — обёртка транспорта:
+успешное наблюдение с текстом/вектором → `submit_result`.
 
 `ResultCarrier`: `put(affordance, text, tick)` / `clear()` / `result` /
 `text` — переносчик текста результата от инструмента к озвучиванию (в шину
@@ -431,6 +446,7 @@ class GoalAttempt:
     chain_goal: str = ""  # корень выведенной цепочки (опция к цели)
     launched_goal: str = ""  # фактически запущенный лист (событие исполнителя)
     planned_first_action: str = ""  # структурный план (первый Action дерева)
+    deferred: bool = False  # S9 срез 3: отказ gate по ThrottlePlan («отложить»)
 
 
 class GoalDirector:
@@ -485,6 +501,13 @@ class GoalDirector:
   пустой `launched_goal` и причину «not launched».
 - **Сосуществование S6/S8 (§8 SPEC):** при активном S8 `HostLoop.explore()`
   подавляется, пока есть цель или действие в полёте.
+- **Отложить ≠ провал (S9 срез 3, ADR-0017):** если терминальный итог
+  исполнителя — `ExecutorOutcome.last_deferred` (отказ gate с
+  `GateDenialReason.THROTTLE_REVOKED`), директор вызывает `_defer`: попытка
+  **не сгорает** (`attempts` не растёт, `exhausted` не выставляется), ставится
+  `cooldown_ticks`, `GoalAttempt.deferred=True`, `reason="deferred (throttle)"`.
+  Прочие отказы gate (`MISSING_CAPABILITY`, `TIER_EXCEEDED`, `HITL_REQUIRED`) —
+  обычный провал попытки (`_finish_failed`).
 - **Сборка:** `build_host_loop` создаёт `GoalDirector` при `goal.enabled` и
   `actuation.enabled`; `HostLoop.step_once` вызывает `director.tick` после
   аффективного тика. Декларации (`OptionDeclaration`) накладываются на опции окна
@@ -548,12 +571,15 @@ Fail-safe deny в каждом случае. Гранулярные права (
 Речь (T1, обратимая) проходит через gate для аудита; внешних необратимых
 действий на S4 нет.
 
-**Структурная причина отказа (S9 срез 2):** `GateDecision.denial` отличает
-временный отзыв права (`revoke(..., reason=THROTTLE_REVOKED)`) от постоянного
-(`MISSING_CAPABILITY`, `TIER_EXCEEDED`, `HITL_REQUIRED`). `grant` сбрасывает
-записанную причину. `ProbeResult.denied`/`denied_reason` →
+**Структурная причина отказа (S9 срез 2–3):** `GateDecision.denial` отличает
+временный отзыв права (`revoke(..., reason=THROTTLE_REVOKED)` по A-мин) от
+постоянного (`MISSING_CAPABILITY`, `TIER_EXCEEDED`, `HITL_REQUIRED`). `grant`
+сбрасывает записанную причину. `ProbeResult.denied`/`denied_reason` →
 `ActuationResult.deferred = (denied_reason is THROTTLE_REVOKED)` →
-`ExecutorOutcome.last_deferred`. Решение «отложить» в `GoalDirector` — срез 3.
+`ExecutorOutcome.last_deferred` → `GoalDirector._defer` (ADR-0017). `THROTTLE_REVOKED`
+выбирается, только если **все** недостающие права отозваны по throttle; при
+смешанном отказе (throttle + постоянный) — `MISSING_CAPABILITY` (провал
+попытки, не «отложить»). Успешный (озвученный) запрос по TTL не просрочивается.
 
 ## ControlChannel (control.py, S4 минимальный)
 

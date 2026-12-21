@@ -214,6 +214,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "цель time_result и вызов get_current_time. Требует --chat.",
     )
     parser.add_argument(
+        "--state-channel",
+        action="store_true",
+        help="S9 (A-мин, срез 3): ThrottlePlan.active отзывает право обратимого "
+        "действия у gate (state_channel=True). Требует --interp.",
+    )
+    parser.add_argument(
+        "--interp-overload",
+        action="store_true",
+        help="S9 (демо среза 3): throttle активен всегда (порог рефлекса 0.0) — "
+        "показать шаблон «перегружен, отложу». Требует --state-channel.",
+    )
+    parser.add_argument(
         "--consolidate",
         action="store_true",
         help="Выполнить явную консолидацию памяти (S6) и выйти.",
@@ -679,20 +691,34 @@ def _run_chat(
     return 0
 
 
-def _with_interp(config: HostConfig, enabled: bool) -> HostConfig:
-    """Применить S9-сборку среза 2 к конфигу (``--interp``).
+def _with_interp(
+    config: HostConfig,
+    enabled: bool,
+    *,
+    state_channel: bool = False,
+    overload: bool = False,
+) -> HostConfig:
+    """Применить S9-сборку среза 2–3 к конфигу (``--interp``).
 
     Включает интерпретатор входа, целевую среду и цель ``time_result`` с
     декларацией ``tool:get_current_time``. При ``enabled=False`` конфиг не
-    меняется (поведение S1–S8 идентично).
+    меняется (поведение S1–S8 идентично). ``state_channel=True`` включает
+    A-мин (отзыв права по ``ThrottlePlan``); ``overload=True`` — демо-режим
+    постоянного throttle (порог рефлекса 0.0).
     """
     if not enabled:
         return config
+    homeostasis = (
+        replace(config.homeostasis, reflex_threshold=0.0)
+        if overload
+        else config.homeostasis
+    )
     return replace(
         config,
-        interp=InterpConfig(enabled=True),
+        interp=InterpConfig(enabled=True, state_channel=state_channel),
         goal=GoalConfig(enabled=True, outcomes=time_outcomes()),
         option_declarations=time_declarations(),
+        homeostasis=homeostasis,
     )
 
 
@@ -750,7 +776,12 @@ def _build_config(
                 max_depth=actuation.max_depth,
             ),
         )
-        return _with_interp(config, getattr(args, "interp", False))
+        return _with_interp(
+            config,
+            getattr(args, "interp", False),
+            state_channel=getattr(args, "state_channel", False),
+            overload=getattr(args, "interp_overload", False),
+        )
     config = HostConfig(
         dt=args.dt,
         max_ticks=args.ticks,
@@ -777,7 +808,12 @@ def _build_config(
         autonomy=autonomy,
         actuation=actuation,
     )
-    return _with_interp(config, getattr(args, "interp", False))
+    return _with_interp(
+        config,
+        getattr(args, "interp", False),
+        state_channel=getattr(args, "state_channel", False),
+        overload=getattr(args, "interp_overload", False),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -829,10 +865,11 @@ def main(argv: list[str] | None = None) -> int:
     # результата (текст → ResultCarrier, вектор → сегмент tool_result).
     environment: RequestEnvironment | None = None
     if args.interp:
-        interp_cfg = InterpConfig()
+        interp_cfg = InterpConfig(state_channel=getattr(args, "state_channel", False))
         environment = RequestEnvironment(
             result_dim=interp_cfg.result_dim,
             result_hold_ticks=interp_cfg.result_hold_ticks,
+            request_ttl_ticks=interp_cfg.request_ttl_ticks,
         )
         base_probe = probe_fn if probe_fn is not None else _fake_time_probe
         probe_fn = environment.probe_fn(base_probe)  # type: ignore[assignment]

@@ -530,3 +530,116 @@ class TestLaunchTrace:
             assert attempt.achieved is False
         finally:
             loop.close()
+
+
+class TestDeferOnThrottle:
+    """A-мин (S9, ADR-0017): отказ gate по ThrottlePlan → «отложить», не провал.
+
+    ``state_channel=True`` и критический гомеостаз (``reflex_threshold=0.0``)
+    → ``ThrottlePlan.active`` → отзыв ``ACT_REVERSIBLE`` → gate deny с
+    ``THROTTLE_REVOKED`` → ``ActuationResult.deferred`` → ``GoalDirector._defer``:
+    инструмент не вызван, попытка не сгорает, ``exhausted`` не выставляется.
+    """
+
+    def _cfg(self, tmp_path: Path, *, state_channel: bool) -> HostConfig:
+        from src.config import HomeostasisConfig, InterpConfig
+
+        return HostConfig(
+            memory=MemoryConfig(enabled=False),
+            log_path=str(tmp_path / "t.jsonl"),
+            autonomy=AutonomyConfig(enabled=True),
+            actuation=ActuationConfig(enabled=True),
+            goal=GoalConfig(enabled=True, outcomes=ab_outcomes(), cooldown_ticks=1),
+            option_declarations=_declarations(),
+            homeostasis=HomeostasisConfig(reflex_threshold=0.0),
+            interp=InterpConfig(enabled=True, state_channel=state_channel),
+        )
+
+    def test_throttle_defers_and_tool_not_called(self, tmp_path: Path) -> None:
+        env = AbEnvironment()
+        loop = build_host_loop(
+            self._cfg(tmp_path, state_channel=True),
+            meter=DeterministicMeter(),
+            probe_fn=env.probe_fn,
+            affordances=ab_affordances(),
+            environment=env,
+        )
+        try:
+            for tick in range(5):
+                loop.step_once(tick)
+            assert loop.last_throttle.active is True
+            # Инструмент не вызван: gate отозвал ACT_REVERSIBLE.
+            assert env.calls == []
+            assert loop.goal_director is not None
+            assert loop.goal_director._attempts == 0
+            assert loop.goal_director._exhausted is False
+            assert loop.last_goal_deferred is True
+        finally:
+            loop.close()
+
+    def test_state_channel_false_does_not_revoke(self, tmp_path: Path) -> None:
+        """Без канала состояния throttle не отзывает право (S1–S8 идентичны)."""
+        env = AbEnvironment()
+        loop = build_host_loop(
+            self._cfg(tmp_path, state_channel=False),
+            meter=DeterministicMeter(),
+            probe_fn=env.probe_fn,
+            affordances=ab_affordances(),
+            environment=env,
+        )
+        try:
+            loop.step_once(0)
+            loop.step_once(1)
+            assert loop.last_throttle.active is True
+            assert env.calls == ["service_a"]
+            assert loop.last_goal_deferred is False
+        finally:
+            loop.close()
+
+    def test_mixed_denial_fails_attempt(self, tmp_path: Path) -> None:
+        """Throttle + постоянный отказ (нет READ) → провал попытки, не deferred."""
+        from src.host.gate import Capability, CapabilityGate, CapabilityTier
+
+        env = AbEnvironment()
+        gate = CapabilityGate(
+            max_tier=CapabilityTier.T4,
+            granted=frozenset({Capability.ACT_REVERSIBLE, Capability.ACT_IRREVERSIBLE}),
+        )
+        loop = build_host_loop(
+            self._cfg(tmp_path, state_channel=True),
+            meter=DeterministicMeter(),
+            probe_fn=env.probe_fn,
+            affordances=ab_affordances(),
+            environment=env,
+            gate=gate,
+        )
+        try:
+            for tick in range(5):
+                loop.step_once(tick)
+            assert loop.last_throttle.active is True
+            assert env.calls == []
+            assert loop.goal_director is not None
+            assert loop.goal_director._attempts >= 1
+            assert loop.last_goal_deferred is False
+        finally:
+            loop.close()
+
+    def test_attempts_not_spent_under_sustained_throttle(self, tmp_path: Path) -> None:
+        """Длительный throttle: попытки не сгорают, exhausted не наступает."""
+        env = AbEnvironment()
+        loop = build_host_loop(
+            self._cfg(tmp_path, state_channel=True),
+            meter=DeterministicMeter(),
+            probe_fn=env.probe_fn,
+            affordances=ab_affordances(),
+            environment=env,
+        )
+        try:
+            for tick in range(12):
+                loop.step_once(tick)
+            assert env.calls == []
+            assert loop.goal_director is not None
+            assert loop.goal_director._attempts == 0
+            assert loop.goal_director._exhausted is False
+        finally:
+            loop.close()

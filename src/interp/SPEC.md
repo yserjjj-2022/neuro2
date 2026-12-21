@@ -140,8 +140,29 @@ def time_declarations() -> tuple[OptionDeclaration, ...]:
 (`stages/S9_SPEC.md` §5.1). `backward_chain` по декларации даёт
 `Sequence(Condition(request_open), Action tool:get_current_time)`.
 
+## Срез 3: A-мин и жизненный цикл deferred (SPEC §4.2, §8.1)
+
+- **A-мин (`state_channel=True`):** `HostLoop` при `ThrottlePlan.active`
+  отзывает `Capability.ACT_REVERSIBLE` с `GateDenialReason.THROTTLE_REVOKED`,
+  при нормализации возвращает право. При `state_channel=False` поведение
+  S1–S8 идентично.
+- **`GoalDirector._defer`:** `ExecutorOutcome.last_deferred` → попытка не
+  сгорает (`attempts` не растёт, `exhausted=False`), `cooldown_ticks`,
+  `GoalAttempt.deferred=True`, `reason="deferred (throttle)"`. Прочие отказы
+  gate — обычный провал.
+- **`RequestEnvironment`:** `request_ttl_ticks` (старт 20 тиков; под throttle
+  `dt_scale=2` растягивается по реальному времени вдвое), `close_request(reason)`,
+  флаги `last_expired`, `deferred_notice`, `deferred_recovered`,
+  `request_dropped`.
+- **`ChatSession`:** при отказе по throttle — детерминированный шаблон «Сейчас
+  перегружен, отложу запрос.» (без LLM); `pump()` между ходами повторяет
+  открытый запрос без нового ввода (успех → озвучивание,
+  `deferred_recovered`; TTL → закрытие без второго сообщения); новый ход
+  вызывает `env.reset()` (`request_dropped`).
+
 ## Ссылки
 
-- `stages/S9_SPEC.md` §3, §5, §8.1, §9, §11; `stages/S9_PLAN.md` срезы 1–2
-- ADR-0016 (интерпретатор — сенсор смысла), ADR-0007 (LLM — актюатор)
+- `stages/S9_SPEC.md` §3, §5, §8.1, §9, §11; `stages/S9_PLAN.md` срезы 1–3
+- ADR-0016 (интерпретатор — сенсор смысла), ADR-0017 (A-мин), ADR-0007
+  (LLM — актюатор)
 - `src/config/SPEC.md` (`InterpConfig`)

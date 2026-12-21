@@ -72,3 +72,29 @@
 шаблон «перегружен», ветка «уточнить», поля телеметрии S9.
 
 ---
+
+# Срез 3 — A-мин и жизненный цикл deferred (в части `src/interp`)
+
+- [x] T5.1 `HostLoop.state_channel` (из `InterpConfig.state_channel`): при
+      `ThrottlePlan.active` — `revoke(ACT_REVERSIBLE,
+      reason=THROTTLE_REVOKED)`, при нормализации — `grant`.
+- [x] T4.4b `GoalDirector._defer`: `ExecutorOutcome.last_deferred` →
+      `GoalAttempt.deferred=True`, `reason="deferred (throttle)"`; попытка не
+      сгорает; `last_goal_deferred` / `consume_goal_deferred()` в `HostLoop`.
+- [x] T5.2 Тесты: `test_goal_director.py::TestDeferOnThrottle` (throttle →
+      инструмент не вызван, попытки не растут; `state_channel=False` → S1–S8);
+      `test_s9_slice.py::TestDeferredLifecycle` (шаблон, recovery, TTL, reset).
+- [x] T5.3 Проверка (а): `test_s9_slice.py::TestStateChannelAcceptance` —
+      одно сообщение, `state_channel=True/False` → разные решения;
+      интерпретатор вызван один раз (приёмка механизма).
+- [x] T3.5 TTL (`request_ttl_ticks`, `close_request(reason)`), флаги
+      `last_expired`/`deferred_notice`/`deferred_recovered`/`request_dropped`;
+      тесты `test_request_environment.py::TestRequestEnvironmentLifecycle`.
+- [x] T6.3 Deferred-жизненный цикл в `ChatSession`: шаблон «Сейчас перегружен,
+      отложу запрос.» (без LLM, только throttle), `pump()` без нового ввода
+      (recovery / expiry), `env.reset()` на новом ходе.
+- [x] CLI: `--state-channel`, `--interp-overload` (демо перегруза); реальное
+      MCP-демо `time` с `UV_PYTHON=.venv/bin/python` (системный Python 3.9).
+
+Не входит (срез 4): ветка «уточнить», поля телеметрии S9 §10 SPEC, остаток
+CLI-демо, e2e на все критерии §11, синхронизация документов (T8.1–T8.3).

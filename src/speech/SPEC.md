@@ -166,6 +166,7 @@ class ChatSession:
         interpreter=None,        # S9: InputInterpreter; None → S3–S8
         environment=None,        # S9: RequestEnvironment; None → S3–S8
     ) -> None: ...
+    def pump(self, max_ticks: int | None = None) -> bool: ...  # S9: deferred
     def run(self, max_turns: int = 0) -> int: ...
 ```
 
@@ -176,9 +177,18 @@ class ChatSession:
 - *действовать* → `env.reset()` → `env.open_request(tick)` → тики →
   `controller.respond(..., tool_result=env.carrier.text)` → при результате
   `env.mark_reply_spoken()` → `request_closed=1`;
-- *не действовать / сбой* → обычный речевой путь S3/S4 (срез 2 — только
-  «действовать/не действовать»; перегруз, deferred-жизненный цикл и ветка
-  «уточнить» — срезы 3–4).
+- *перегруз (A-мин)* → `env.mark_deferred(notice=True)` + детерминированный
+  шаблон «Сейчас перегружен, отложу запрос.» (без LLM), запрос остаётся
+  открытым;
+- *не действовать / сбой* → обычный речевой путь S3/S4 (интерпретатор в
+  срезе 3 — только «действовать/не действовать»; ветка «уточнить» — срез 4).
+`pump()` вызывается между ходами (в `run()` перед чтением ввода): пока запрос
+открыт и TTL не истёк, тики повторяются без нового ввода; успех → озвучивание
+результата (`deferred_recovered`), истечение TTL → закрытие без второго
+сообщения. Новый ход закрывает открытый запрос (`env.reset()` →
+`request_dropped`), старый результат не озвучивается. `request_ttl_ticks`
+(стартовое значение 20 тиков; под throttle `dt_scale=2` растягивается по
+реальному времени вдвое) — SPEC §8.1.
 
 **ToM (S5):** `ChatSession` владеет `PartnerModel`; на реплике считает
 нормированную паузу (`tm.normalize_pause`) и вызывает `observe(...)`, затем
