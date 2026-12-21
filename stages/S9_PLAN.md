@@ -68,6 +68,25 @@
 fake probe «12:00»; CLI-демо показывает реальное время. Без TTL, шаблонов
 отложенного, ветки «уточнить», A-мин (это срезы 3–4).
 
+### 3.0 Первая задача среза — проверка `reversible` для `get_current_time`
+
+**T4.0 (первая задача среза 2, до T2.0; 0,25 д, входит в оценку среза).**
+Для A-мин нужно, чтобы аффорданс `get_current_time` в реальном `tools/list`
+получил `reversible=True`. По `classify_reversible` это требует доверенного
+источника (`Provenance.OFFICIAL` → `trusted=True`) и подсказки
+`readOnlyHint` без `destructiveHint`. Если инструмент не помечен так, проба
+потребует `ACT_IRREVERSIBLE` и HITL-токен: реальное демо упрётся в gate, а
+отзыв `ACT_REVERSIBLE` ничего не изменит.
+
+- Тест на реальном `mcp-server-time` и fake с тем же `tools/list`:
+  `classify_reversible(annotations, trusted=True) is True` и аффорданс в
+  `AffordanceMap`/`ProbeTransport.affordances()` имеет `reversible=True`.
+- Если разметки нет — **отдельная задача конфигурации** (declarations /
+  доверие к источнику: `reversible` в `IntegrationSpec`/`integrations.toml`)
+  до продолжения среза 2; A-мин не считается подтверждённым до её закрытия.
+- Проверить также, что `ProbeEffector.probe` передаёт `reversible` из
+  аффорданса в `ActionRequest` (иначе tier T4 и HITL).
+
 ### 3.1 T2.0 — переносчик результата (1,5–2 д, 7 задач)
 
 | # | Задача | Оценка |
@@ -247,6 +266,12 @@ fake probe «12:00»; CLI-демо показывает реальное вре�
 
 ## 9. Риски и запасные варианты
 
+- **`get_current_time` не получает `reversible=True`** (нет `readOnlyHint`/
+  `destructiveHint` в `tools/list` или источник не доверен) → проба требует
+  `ACT_IRREVERSIBLE`/HITL, реальное демо упирается в gate, а отзыв
+  `ACT_REVERSIBLE` ничего не меняет. Первая задача среза 2 (T4.0) проверяет это
+  на реальном и fake `tools/list`; при отсутствии разметки — отдельная задача
+  конфигурации (declarations / доверие к источнику) до продолжения среза.
 - **MCP `time` в окружении не поднимается** (npx/uvx, сеть) → fake-probe с
   текстом «12:00» для CI; реальный MCP — opt-in демо; критерий приёмки не
   блокируется.

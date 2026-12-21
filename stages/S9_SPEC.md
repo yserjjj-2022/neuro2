@@ -223,25 +223,38 @@
 - Речевой gate (`speech/chat.py`) не затрагивается: A-мин — про право вызова
   инструмента.
 
-### 4.2 `GoalDirector`: отказ gate = «отложить», а не «провал»
+### 4.2 `GoalDirector`: отказ gate по throttle = «отложить», прочие = «провал»
 
-Сейчас отказ gate в `ProbeEffector.probe` даёт `success=False`, `ToolEffector`
-→ `Failure`, `GoalDirector._finish_failed` тратит `max_attempts` и уходит в
-`exhausted`. Для A-мин это неверно: «отложить» — не провал попытки.
+Сейчас любой отказ gate в `ProbeEffector.probe` даёт `success=False`,
+`ToolEffector` → `Failure`, `GoalDirector._finish_failed` тратит
+`max_attempts` и уходит в `exhausted`. Но отказы gate разной природы: отзыв
+права под `ThrottlePlan.active` — временный (ожидание нормализации);
+`MISSING_CAPABILITY`, `TIER_EXCEEDED`, `HITL_REQUIRED` — постоянные, их
+повторять до TTL бессмысленно. «Отложить» — только для первого случая.
 
 Минимальные аддитивные изменения:
-- `ProbeResult.denied: bool = False` — `True` только при отказе gate
+- **структурная причина отказа:** `GateDecision` несёт код причины
+  (`GateDenialReason`: `NONE`, `THROTTLE_REVOKED`, `MISSING_CAPABILITY`,
+  `TIER_EXCEEDED`, `HITL_REQUIRED`); строка `reason` остаётся для аудита;
+  `CapabilityGate` помнит причину отзыва права (`revoke(..., reason=...)`):
+  при `ThrottlePlan.active=True` — `THROTTLE`, при `active=False` — `grant`
+  (причина сбрасывается); статически не выданное право — `MISSING_CAPABILITY`;
+- `ProbeResult.denied: bool = False` — `True` при любом отказе gate
   (`GateDecision.allowed == False`), не при отказе сервиса/ошибке транспорта;
+  `ProbeResult.denied_reason: GateDenialReason | None`;
 - `ActuationResult.deferred: bool = False` — `ToolEffector` ставит
-  `deferred = result.denied`;
-- `ExecutorOutcome` несёт `last_deferred: bool = False` (или `deferred` по
-  последнему терминальному исходу);
+  `deferred = (result.denied_reason == THROTTLE_REVOKED)`; только это —
+  «отложить»; прочие отказы gate → `_finish_failed` (попытка тратится);
+- `ExecutorOutcome` несёт `last_deferred: bool = False`;
 - `GoalDirector`: при терминальном провале с `deferred=True` — `_defer()`:
   `_running=False`, `_tree=None`, **`attempts` не увеличивается**, `exhausted`
   не выставляется, `cooldown = cooldown_ticks` (анти-дребезг); `GoalAttempt`
-  получает `deferred: bool = False` и `reason="deferred (gate deny)"`.
+  получает `deferred: bool = False` и `reason="deferred (throttle)"`.
   На следующем тике, если throttle нормализовался, gate снова разрешает — цель
   перезапускается штатно.
+- Шаблон оператору «Сейчас перегружен, отложу запрос.» — **только** для
+  `THROTTLE_REVOKED`; при постоянном отказе gate шаблон не выдаётся (обычный
+  провал попытки).
 
 ### 4.3 Проверка (а): вклад состояния
 
@@ -461,10 +474,12 @@ replay событие `submit_result` (текст/вектор/тик) пише�
   Пока запрос открыт и TTL не истёк, `time_result=0`, `request_open=1`, и
   `GoalDirector` повторяет цепочку на каждом тике (с `cooldown_ticks`
   анти-дребезгом). Инструмент не вызывается, пока gate отказывает.
-- **Что видит оператор при отказе.** В том же ходе — короткий
-  детерминированный шаблон без LLM (в стиле escape hatch):
+- **Что видит оператор при отказе.** Только при `THROTTLE_REVOKED` в том же
+  ходе — короткий детерминированный шаблон без LLM (в стиле escape hatch):
   «Сейчас перегружен, отложу запрос.» Телеметрия: `deferred=1`,
-  `deferred_notice=1`. Выдуманного времени в ответе нет.
+  `deferred_notice=1`. Выдуманного времени в ответе нет. При постоянном отказе
+  gate (`MISSING_CAPABILITY`, `TIER_EXCEEDED`, `HITL_REQUIRED`) шаблон
+  «перегружен» не выдаётся — это провал попытки (см. §4.2).
 - **Успех в пределах TTL.** Ресурсы нормализовались → gate разрешает →
   инструмент вызван → `time_result=1` → `submit_result` → `result_in_bus=1` →
   вторая LLM озвучивает реальный результат (даже без нового ввода) →
@@ -493,8 +508,9 @@ replay событие `submit_result` (текст/вектор/тик) пише�
 |---|---|
 | `src/interp/` (новый) | `models.py`, `schema.py`/`validate.py`, `prompt.py` (Core); `interpreter.py` (Shell, `InterpLlmClient` Protocol) |
 | `src/config/params.py` | `InterpConfig` (`enabled=False`, `window_turns=2`, `min_confidence=0.5`, `result_dim=4`, `result_hold_ticks=1`, `request_ttl_ticks=20`, `state_channel=False`) |
-| `src/mcp/probe.py` | `ProbeObservation`; `ProbeResult.text`, `ProbeResult.denied` |
-| `src/host/probe.py` | `ProbeFn` принимает `ProbeObservation`/tuple; `ProbeEffector.probe` копирует `text`/`denied` |
+| `src/mcp/probe.py` | `ProbeObservation`; `ProbeResult.text`, `ProbeResult.denied`, `denied_reason` |
+| `src/host/gate.py` | `GateDenialReason`; `GateDecision.denial`; `revoke(..., reason=...)` |
+| `src/host/probe.py` | `ProbeFn` принимает `ProbeObservation`/tuple; `ProbeEffector.probe` копирует `text`/`denied`/`denied_reason` |
 | `src/integrations/runtime.py` | `ProbeTransport` возвращает `ProbeObservation(data=..., text=...)` |
 | `src/host/effectors.py` | `ToolEffector._invoke` заполняет `ActuationResult.text`/`deferred` |
 | `src/host/executor.py` | `ExecutorOutcome.last_deferred` |

@@ -16,12 +16,16 @@ gate отзывает `Capability.ACT_REVERSIBLE`, и вызов инструм�
 Это ставит **два отдельных архитектурных вопроса**, которые нельзя смешивать
 с решением ADR-0016 (интерпретатор — сенсор смысла):
 
-1. **Семантика отказа gate в `GoalDirector`.** Сейчас отказ gate (`ProbeResult.
-   success=False` → `ActuationResult(status=FAILURE)` → `_finish_failed`)
-   трактуется как **провальная попытка**: инкрементит `attempts`, при
-   `max_attempts` уходит в `exhausted`, а счётчик сбрасывается только по
-   значимому изменению факта цели. Для ресурсной нагрузки это неверно:
-   «отложить» — не провал, а ожидание нормализации.
+1. **Семантика отказа gate в `GoalDirector`.** Сейчас **любой** отказ gate
+   (`ProbeResult.success=False` → `ActuationResult(status=FAILURE)` →
+   `_finish_failed`) трактуется как **провальная попытка**: инкрементит
+   `attempts`, при `max_attempts` уходит в `exhausted`, а счётчик сбрасывается
+   только по значимому изменению факта цели. Но отказы gate бывают разной
+   природы: отзыв права под нагрузкой (`ThrottlePlan`) — временный, ожидание
+   нормализации; а отказ из-за уровня доступа (`max_tier`), отсутствия
+   HITL-токена для необратимого действия или статически не выданного права —
+   постоянный, его повторять до TTL бессмысленно. «Отложить» допустимо только
+   для первого случая; для остальных отказ остаётся провалом попытки.
 2. **Привязка gate к состоянию хоста.** `CapabilityGate` сейчас решает только
    по статическим правам (`granted`, `max_tier`, HITL) и от состояния хоста не
    зависит. A-мин связывает его с `ThrottlePlan`.
@@ -41,20 +45,39 @@ gate отзывает `Capability.ACT_REVERSIBLE`, и вызов инструм�
 
 ## Decision
 
-### 1. Отказ gate по `ThrottlePlan` = «отложить» (deferred), не провал
+### 1. Отказ gate по `ThrottlePlan` = «отложить» (deferred), прочие отказы = провал
 
-- `ProbeResult.denied: bool = False` — `True` **только** при отказе gate
-  (`GateDecision.allowed == False`), не при отказе сервиса/ошибке транспорта.
+- **Структурная причина отказа.** `GateDecision` (или `ProbeResult`) несёт не
+  только строку `reason` для аудита, но и код причины отказа
+  (`GateDenialReason`): `THROTTLE_REVOKED` — право отозвано под
+  `ThrottlePlan.active`; `MISSING_CAPABILITY` — право не выдано статически;
+  `TIER_EXCEEDED` — `tier > max_tier`; `HITL_REQUIRED` — необратимое действие
+  без HITL-токена; `NONE` — разрешено. Строка `reason` остаётся для
+  телеметрии, решение принимается по коду.
+- `CapabilityGate` помнит причину отзыва права: при `ThrottlePlan.active=True`
+  Shell вызывает `revoke(ACT_REVERSIBLE, reason=RevocationReason.THROTTLE)`;
+  при `active=False` право возвращается (`grant`), причина сбрасывается.
+  Отсутствие права, которое не было выдано статически, — `MISSING_CAPABILITY`,
+  а не `THROTTLE_REVOKED`.
+- `ProbeResult.denied: bool = False` — `True` при любом отказе gate
+  (`GateDecision.allowed == False`), не при ошибке транспорта/сервиса; плюс
+  `ProbeResult.denied_reason: GateDenialReason | None`.
 - `ActuationResult.deferred: bool = False` — `ToolEffector` ставит
-  `deferred = result.denied`; `ExecutorOutcome.last_deferred` пробрасывает
-  признак.
+  `deferred = (result.denied_reason == THROTTLE_REVOKED)`. Только этот случай
+  означает «отложить»; прочие отказы gate → `_finish_failed` (попытка
+  тратится, как раньше).
+- `ExecutorOutcome.last_deferred` пробрасывает признак.
 - `GoalDirector._defer()`: при терминальном провале с `deferred=True` —
   `_running=False`, `_tree=None`, **`attempts` не увеличивается**, `exhausted`
   не выставляется, `cooldown = cooldown_ticks` (анти-дребезг). `GoalAttempt`
-  получает `deferred: bool = False`, `reason="deferred (gate deny)"`.
+  получает `deferred: bool = False`, `reason="deferred (throttle)"`.
 - Цель остаётся открытой (`request_open=1`, `time_result=0`) до успеха или
   истечения TTL (`close_request(reason="ttl")` → `request_open=0`,
   `time_result=1`).
+- **Шаблон оператору «Сейчас перегружен, отложу запрос.» — только для
+  `THROTTLE_REVOKED`.** При постоянном отказе gate (`MISSING_CAPABILITY`,
+  `TIER_EXCEEDED`, `HITL_REQUIRED`) шаблон «перегружен» не выдаётся; это
+  обычный провал попытки с существующей обработкой (и телеметрией причины).
 
 ### 2. Gate связан с `ThrottlePlan` (A-мин), с откатом по флагу
 
@@ -80,8 +103,9 @@ gate отзывает `Capability.ACT_REVERSIBLE`, и вызов инструм�
 ### Положительные
 - Отложенный запрос не сжигает попытки и дожидается нормализации; после
   нормализации инструмент вызывается штатно.
-- `GoalDirector` остаётся чистым по границе FC/IS: решение — по признаку
-  `deferred` из Shell, без чтения F/stress внутри Core.
+- `GoalDirector` — Shell; логика цели не читает состояние хоста: признак
+  `deferred` приходит из Shell (`ExecutorOutcome.last_deferred`), без чтения
+  F/stress внутри Core.
 - Новых порогов нет; сценарий C6 переиспользуется.
 - Обратимость: `state_channel=False` → прежний контур.
 
