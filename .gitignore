@@ -29,6 +29,16 @@ Thumbs.db
 .host_clock
 .diagnostic/
 
+# Tool caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Working notes (not part of the project)
+PROJECT_BOOTSTRAP.md
+
 # Secrets — never commit real credentials
 .env
 .env.local
