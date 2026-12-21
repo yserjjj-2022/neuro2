@@ -29,14 +29,16 @@
 - `act` — тип речевого акта (`ActKind`).
 - `result` — семантический нужный результат (`ResultKind`; в срезе 1 —
   только `time_now`), **не** имя инструмента и не действие.
-- `slots` — фрагменты входа с ролями (`Slot(role, span)`); `span` — подстрока
-  входа (проверка без учёта регистра).
+- `slots` — фрагменты входа с ролями (`Slot(role, span)`); `role` — из
+  закрытого словаря `SlotRole` (`time_phrase`), `span` — подстрока входа
+  (проверка без учёта регистра).
 - `confidence` ∈ [0, 1].
 - Схема закрыта (`additionalProperties: false` на всех уровнях); полей
   `tool`/`action`/`function`/`name` нет (`FORBIDDEN_KEYS`).
-- Валидация: неизвестный `act`/`result`, `confidence` вне [0, 1], `span` не
-  подстрока входа, лишние/недостающие ключи → `InterpError` → безопасный
-  дефолт (`SAFE_DEFAULT`: `act=other`, `result=None`, `confidence=0.0`).
+- Валидация: неизвестный `act`/`result`/`role`, `confidence` вне [0, 1], `span`
+  не подстрока входа, лишние/недостающие ключи → `InterpError` → безопасный
+  дефолт (`SAFE_DEFAULT`: `act=other`, `result=None`, `confidence=0.0`,
+  `degraded=True`). Валидный разбор имеет `degraded=False`.
 
 ## Публичный интерфейс
 
@@ -45,9 +47,10 @@
 ```python
 class ActKind(str, Enum): REQUEST, STATEMENT, CORRECTION, CANCEL, OTHER
 class ResultKind(str, Enum): TIME_NOW = "time_now"
+class SlotRole(str, Enum): TIME_PHRASE = "time_phrase"
 
 @dataclass(frozen=True)
-class Slot: role: str; span: str
+class Slot: role: SlotRole; span: str
 
 @dataclass(frozen=True)
 class InputInterpretation:
@@ -55,6 +58,7 @@ class InputInterpretation:
     result: ResultKind | None
     slots: tuple[Slot, ...]
     confidence: float
+    degraded: bool = False  # True только у SAFE_DEFAULT
 
 SAFE_DEFAULT: InputInterpretation
 
@@ -67,6 +71,9 @@ def to_json_dict(interpretation: InputInterpretation) -> dict[str, Any]: ...
 
 def build_interp_messages(turns: Sequence[str], *, window_turns: int = 2)
     -> list[dict[str, str]]: ...
+def operator_window(
+    messages: Sequence[Mapping[str, Any]], *, window_turns: int = 2
+) -> list[str]: ...  # только реплики оператора (role="user")
 ```
 
 ### Shell (`interpreter.py`)

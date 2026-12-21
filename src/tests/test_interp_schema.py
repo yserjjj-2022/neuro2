@@ -15,6 +15,7 @@ from src.interp import (
     InterpError,
     ResultKind,
     Slot,
+    SlotRole,
     parse_interpretation,
     to_json_dict,
 )
@@ -41,7 +42,8 @@ class TestParseInterpretation:
         )
         assert interp.act is ActKind.REQUEST
         assert interp.result is ResultKind.TIME_NOW
-        assert interp.slots == (Slot(role="time_phrase", span="который час"),)
+        assert interp.slots == (Slot(role=SlotRole.TIME_PHRASE, span="который час"),)
+        assert interp.degraded is False
         assert interp.confidence == pytest.approx(0.9)
 
     def test_result_null(self) -> None:
@@ -94,8 +96,17 @@ class TestParseInterpretation:
 
     def test_empty_role_rejected(self) -> None:
         payload = _valid_payload(slots=[{"role": "", "span": "который час"}])
-        with pytest.raises(InterpError):
+        with pytest.raises(InterpError, match="unknown slot role"):
             parse_interpretation(payload, input_text="Который час?")
+
+    def test_unknown_role_rejected(self) -> None:
+        payload = _valid_payload(slots=[{"role": "tool_name", "span": "который час"}])
+        with pytest.raises(InterpError, match="unknown slot role"):
+            parse_interpretation(payload, input_text="Который час?")
+
+    def test_slot_role_must_be_enum(self) -> None:
+        with pytest.raises(TypeError, match="SlotRole"):
+            Slot(role="time_phrase", span="который час")  # type: ignore[arg-type]
 
     def test_slots_not_list_rejected(self) -> None:
         with pytest.raises(InterpError, match="slots"):
@@ -203,6 +214,7 @@ class TestCorpus:
         assert SAFE_DEFAULT.result is None
         assert SAFE_DEFAULT.slots == ()
         assert SAFE_DEFAULT.confidence == 0.0
+        assert SAFE_DEFAULT.degraded is True
         assert to_json_dict(SAFE_DEFAULT) == {
             "act": "other",
             "result": None,

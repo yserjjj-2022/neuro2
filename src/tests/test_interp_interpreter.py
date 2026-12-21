@@ -14,6 +14,7 @@ from src.interp import (
     InputInterpreter,
     InterpLlmClient,
     ResultKind,
+    operator_window,
 )
 
 REQUEST_TIME = json.dumps(
@@ -107,6 +108,26 @@ class TestInputInterpreter:
     def test_llm_error_degrades(self) -> None:
         result = InputInterpreter(RaisingLlm()).interpret(["Который час?"])
         assert result == SAFE_DEFAULT
+        assert result.degraded is True
+
+    def test_valid_result_is_not_degraded(self) -> None:
+        result = InputInterpreter(RecordingLlm()).interpret(["Который час?"])
+        assert result.degraded is False
+
+    def test_operator_window_only_user_turns(self) -> None:
+        history = [
+            {"role": "user", "content": "привет"},
+            {"role": "assistant", "content": "здравствуйте"},
+            {"role": "user", "content": "который час"},
+            {"role": "system", "content": "служебное"},
+        ]
+        assert operator_window(history, window_turns=2) == ["привет", "который час"]
+        assert operator_window(history, window_turns=1) == ["который час"]
+        assert operator_window(history, window_turns=5) == ["привет", "который час"]
+
+    def test_operator_window_validation(self) -> None:
+        with pytest.raises(ValueError):
+            operator_window([], window_turns=0)
 
     def test_invalid_json_degrades(self) -> None:
         result = InputInterpreter(RecordingLlm("не json")).interpret(["Который час?"])
@@ -145,7 +166,10 @@ class TestInputInterpreter:
 
     def test_fake_client_default(self) -> None:
         interp = InputInterpreter(FakeInterpLlmClient())
-        assert interp.interpret(["Который час?"]) == SAFE_DEFAULT
+        result = interp.interpret(["Который час?"])
+        assert result.act is ActKind.OTHER
+        assert result.result is None
+        assert result.degraded is False
 
     def test_fake_client_is_protocol(self) -> None:
         assert isinstance(FakeInterpLlmClient(), InterpLlmClient)

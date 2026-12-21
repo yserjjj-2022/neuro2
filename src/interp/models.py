@@ -28,22 +28,28 @@ class ResultKind(str, Enum):
     TIME_NOW = "time_now"
 
 
+class SlotRole(str, Enum):
+    """Роль фрагмента входа (закрытый словарь, срез 1)."""
+
+    TIME_PHRASE = "time_phrase"
+
+
 @dataclass(frozen=True)
 class Slot:
     """Фрагмент входа с ролью.
 
     Attributes:
-        role: Роль фрагмента (непустая).
+        role: Роль фрагмента из закрытого словаря ``SlotRole``.
         span: Подстрока входа (непустая).
     """
 
-    role: str
+    role: SlotRole
     span: str
 
     def __post_init__(self) -> None:
-        """Валидация: непустые role и span."""
-        if not self.role:
-            raise ValueError("slot role must not be empty")
+        """Валидация: роль из словаря, непустой span."""
+        if not isinstance(self.role, SlotRole):
+            raise TypeError(f"slot role must be SlotRole, got {self.role!r}")
         if not self.span:
             raise ValueError("slot span must not be empty")
 
@@ -57,12 +63,14 @@ class InputInterpretation:
         result: Семантический нужный результат или None.
         slots: Фрагменты входа с ролями.
         confidence: Уверенность в [0, 1].
+        degraded: Признак деградации (сбой LLM/валидации → ``SAFE_DEFAULT``).
     """
 
     act: ActKind
     result: ResultKind | None
     slots: tuple[Slot, ...]
     confidence: float
+    degraded: bool = False
 
     def __post_init__(self) -> None:
         """Валидация типов и диапазона уверенности."""
@@ -80,6 +88,8 @@ class InputInterpretation:
             raise TypeError(f"confidence must be a number, got {self.confidence!r}")
         if not 0.0 <= float(self.confidence) <= 1.0:
             raise ValueError(f"confidence must be in [0, 1], got {self.confidence}")
+        if not isinstance(self.degraded, bool):
+            raise TypeError(f"degraded must be bool, got {self.degraded!r}")
 
 
 #: Безопасный дефолт: сбой LLM/валидации не роняет ход и не действует.
@@ -88,4 +98,5 @@ SAFE_DEFAULT = InputInterpretation(
     result=None,
     slots=(),
     confidence=0.0,
+    degraded=True,
 )

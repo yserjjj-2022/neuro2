@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .errors import InterpError
-from .models import ActKind, InputInterpretation, ResultKind, Slot
+from .models import ActKind, InputInterpretation, ResultKind, Slot, SlotRole
 
 #: Ключи, которых не должно быть в выходе интерпретатора (инвариант 3).
 FORBIDDEN_KEYS: frozenset[str] = frozenset(
@@ -40,7 +40,10 @@ INTERPRETATION_JSON_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "role": {"type": "string", "minLength": 1},
+                    "role": {
+                        "type": "string",
+                        "enum": [role.value for role in SlotRole],
+                    },
                     "span": {"type": "string", "minLength": 1},
                 },
                 "required": ["role", "span"],
@@ -99,10 +102,14 @@ def _parse_slots(value: Any, *, input_text: str) -> tuple[Slot, ...]:
         if not isinstance(item, Mapping):
             raise InterpError(f"slots[{index}] must be an object")
         _check_keys(item, _SLOT_KEYS, f"slots[{index}]")
-        role = item["role"]
+        role_raw = item["role"]
         span = item["span"]
-        if not isinstance(role, str) or not role:
-            raise InterpError(f"slots[{index}].role must be a non-empty string")
+        if not isinstance(role_raw, str):
+            raise InterpError(f"slots[{index}].role must be a string")
+        try:
+            role = SlotRole(role_raw)
+        except ValueError as exc:
+            raise InterpError(f"unknown slot role {role_raw!r}") from exc
         if not isinstance(span, str) or not span:
             raise InterpError(f"slots[{index}].span must be a non-empty string")
         if input_text and span.casefold() not in haystack:
