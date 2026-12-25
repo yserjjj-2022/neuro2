@@ -1521,15 +1521,16 @@ def _observable(
     Returns:
         Числовая метрика, доля policy-решений или множество классов реакций.
     """
+    ticks = [e for e in events if e.get("event_kind", "tick") == "tick"]
     if check.observable == _OBSERVABLE_REACTIONS:
         return frozenset(
             e.get("policy_action", "")
-            for e in events
+            for e in ticks
             if e.get("policy_action", "")
         )
     if check.observable == _OBSERVABLE_POLICY_RATE:
         return policy_events / check.ticks
-    return behavioral_fingerprint(events).metric(check.observable)
+    return behavioral_fingerprint(ticks).metric(check.observable)
 
 
 def _observable_changed(baseline: object, ablated: object, *, tol: float) -> bool:

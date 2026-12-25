@@ -119,6 +119,24 @@ class ProbeEffector:
             logger.error("probe failed: %s (%s)", affordance.name, exc)
             return ProbeResult(affordance.name, False, (), f"probe error: {exc}")
 
+        # Сбой сервиса не должен выглядеть успехом с пустым наблюдением:
+        # пустое наблюдение — отдельный вид отказа (success=False, причина).
+        if observation.error:
+            logger.error(
+                "probe service error: %s (%s)", affordance.name, observation.error
+            )
+            return ProbeResult(
+                affordance.name, False, (), f"probe error: {observation.error}"
+            )
+        if not observation.data and not observation.text:
+            logger.error("probe returned empty observation: %s", affordance.name)
+            return ProbeResult(
+                affordance.name,
+                False,
+                (),
+                "probe error: empty observation (service failure)",
+            )
+
         return ProbeResult(
             affordance.name,
             True,

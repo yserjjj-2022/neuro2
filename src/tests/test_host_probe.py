@@ -176,6 +176,47 @@ class TestProbeObservation:
         assert result.denied is False
         assert result.denied_reason is None
 
+    def test_empty_observation_is_failure_with_reason(self) -> None:
+        """Пустое наблюдение (сбой сервиса) — не успех, а отказ с причиной."""
+        from src.mcp.probe import ProbeObservation
+
+        def probe(affordance: Affordance) -> ProbeObservation:
+            del affordance
+            return ProbeObservation()
+
+        effector = ProbeEffector(
+            affordances=AffordanceMap(
+                (Affordance("get_current_time", SignalCategory.EXTEROCEPTIVE),)
+            ),
+            gate=CapabilityGate(max_tier=CapabilityTier.T4),
+            probe_fn=probe,
+        )
+        result = effector.probe(ProbeRequest("get_current_time", "time"))
+        assert result.success is False
+        assert result.denied is False
+        assert result.denied_reason is None
+        assert "empty observation" in result.reason
+
+    def test_error_observation_carries_reason(self) -> None:
+        """Причина сбоя транспорта из ``ProbeObservation.error`` не теряется."""
+        from src.mcp.probe import ProbeObservation
+
+        def probe(affordance: Affordance) -> ProbeObservation:
+            del affordance
+            return ProbeObservation(error="tool 'get_current_time' failed: boom")
+
+        effector = ProbeEffector(
+            affordances=AffordanceMap(
+                (Affordance("get_current_time", SignalCategory.EXTEROCEPTIVE),)
+            ),
+            gate=CapabilityGate(max_tier=CapabilityTier.T4),
+            probe_fn=probe,
+        )
+        result = effector.probe(ProbeRequest("get_current_time", "time"))
+        assert result.success is False
+        assert result.denied is False
+        assert "boom" in result.reason
+
     def test_unknown_affordance_not_gate_denial(self) -> None:
         effector = _effector()
         result = effector.probe(ProbeRequest("nope", "test"))
